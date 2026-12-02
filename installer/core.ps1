@@ -55,6 +55,7 @@ function Emit-Json($Object) { Write-Host ('@@JSON@@' + ($Object | ConvertTo-Json
 function Sha256([string]$Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLower() }
 function Get-Reg([string]$Name) { try { (Get-ItemProperty -Path $RegPath -ErrorAction Stop).$Name } catch { $null } }
 function Set-Reg([string]$Name, $Value) { if (-not (Test-Path $RegPath)) { New-Item -Path $RegPath -Force | Out-Null }; Set-ItemProperty -Path $RegPath -Name $Name -Value $Value }
+function Clear-OnSince { try { Remove-ItemProperty -Path $RegPath -Name 'OnSince' -ErrorAction Stop } catch { } }
 
 function Get-EntryGuid {
     $g = Get-Reg 'EntryGuid'
@@ -192,12 +193,103 @@ function Get-TrialInfo($Vol) {
     return $t
 }
 function Set-EntryFirst([string]$Guid) {
+    # OnSince records when the entry was put first, so a later status can tell whether a restart has happened since (Get-SkippedStart)
     $order = Get-DisplayOrder
-    if ($order.Count -gt 0 -and $order[0] -eq $Guid) { return $false }
+    if ($order.Count -gt 0 -and $order[0] -eq $Guid) { if (-not (Get-Reg 'OnSince')) { Set-Reg 'OnSince' (Get-Date).ToString('s') }; return $false }
     if ($order -contains $Guid) { bcdedit /set '{fwbootmgr}' displayorder $Guid /remove | Out-Null }
     bcdedit /set '{fwbootmgr}' displayorder $Guid /addfirst | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail (L 'bcdedit failed' 'bcdedit 执行失败') }
+    Set-Reg 'OnSince' (Get-Date).ToString('s')
     return $true
+}
+
+# ------------------------------------------------------------------------------------------ did the firmware start the boot program?
+# Some boards (several MSI and ASRock reports) keep their own boot priority and start Windows Boot Manager even though the entry
+# made from Windows is first in the order, or move that entry back. The program then never runs and writes no log. The UEFI
+# variable BootCurrent names the entry the firmware really started, so the status can say so instead of "restart to unlock".
+function Get-FirmwareBootCurrent {
+    # Reads (never writes) BootCurrent and the Boot#### entry it names. $null when they cannot be read.
+    try {
+        if (-not ('GpuUnlockFirmware' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class GpuUnlockFirmware {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern uint GetFirmwareEnvironmentVariableExW(string name, string guid, byte[] buffer, uint size, out uint attributes);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    struct TokenPrivileges { public uint Count; public long Luid; public uint Attributes; }
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivileges state, uint length, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    public static bool EnablePrivilege() {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) return false;
+        try {
+            long luid;
+            if (!LookupPrivilegeValueW(null, "SeSystemEnvironmentPrivilege", out luid)) return false;
+            TokenPrivileges tp = new TokenPrivileges(); tp.Count = 1; tp.Luid = luid; tp.Attributes = 2;
+            return AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero) && Marshal.GetLastWin32Error() == 0;
+        } finally { CloseHandle(token); }
+    }
+    public static byte[] Read(string name) {
+        byte[] buffer = new byte[65536]; uint attributes;
+        uint n = GetFirmwareEnvironmentVariableExW(name, "{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}", buffer, (uint)buffer.Length, out attributes);
+        if (n == 0) return null;
+        byte[] result = new byte[n]; Array.Copy(buffer, result, (int)n); return result;
+    }
+}
+'@
+        }
+        if (-not [GpuUnlockFirmware]::EnablePrivilege()) { return $null }
+        $cur = [GpuUnlockFirmware]::Read('BootCurrent')
+        if (-not $cur -or $cur.Length -lt 2) { return $null }
+        $name = 'Boot{0:X4}' -f [BitConverter]::ToUInt16($cur, 0)
+        $b = [GpuUnlockFirmware]::Read($name)
+        $desc = ''; $file = ''
+        if ($b -and $b.Length -ge 8) {
+            # EFI_LOAD_OPTION: UINT32 attributes, UINT16 device path length, UTF-16 description ending in 0, device path, optional data
+            $pathLen = [BitConverter]::ToUInt16($b, 4)
+            $o = 6
+            while ($o + 1 -lt $b.Length -and [BitConverter]::ToUInt16($b, $o) -ne 0) { $o += 2 }
+            $desc = [Text.Encoding]::Unicode.GetString($b, 6, $o - 6)
+            $o += 2
+            $end = [math]::Min($o + $pathLen, $b.Length)
+            # first device path instance only; file path nodes (type 4, subtype 4) are joined, as a path may be split over several
+            while ($o + 4 -le $end) {
+                $len = [BitConverter]::ToUInt16($b, $o + 2)
+                if ($len -lt 4 -or $o + $len -gt $end -or $b[$o] -eq 0x7f) { break }
+                if ($b[$o] -eq 4 -and $b[$o + 1] -eq 4) { $file += [Text.Encoding]::Unicode.GetString($b, $o + 4, $len - 4).TrimEnd([char]0) }
+                $o += $len
+            }
+        }
+        return [pscustomobject]@{ entry = $name; description = $desc; file = $file; ours = ($file -ieq '\EFI\GPUUNLOCK\gpuunlock.efi') }
+    } catch { return $null }
+}
+function Get-SkippedStart([string]$Guid, [int]$Pos, $Last) {
+    # The firmware started something else at the last start, although the entry had been put first before that start.
+    # Only claimed when every part is known: the switch time, the start time, no boot log from this start, and BootCurrent.
+    if (-not $Guid) { return $null }
+    if ($Last -and $Last.thisBoot) { return $null }   # the program's own log shows it ran at this start
+    $since = Get-Reg 'OnSince'
+    if (-not $since) {
+        # installs made before OnSince existed: start counting now, so the next restart can be judged
+        if ($Pos -eq 0) { try { Set-Reg 'OnSince' (Get-Date).ToString('s') } catch { } }
+        return $null
+    }
+    try { $sinceTime = [datetime]::ParseExact([string]$since, 's', [Globalization.CultureInfo]::InvariantCulture) } catch { return $null }
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    if ($sinceTime -ge $boot) { return $null }   # put first during this session: no restart yet
+    $fw = Get-FirmwareBootCurrent
+    if (-not $fw -or $fw.ours) { return $null }
+    return [pscustomobject]@{ entry = $fw.entry; started = $fw.description; position = $Pos }
 }
 
 # ------------------------------------------------------------------------------------------ system check
@@ -595,10 +687,11 @@ function Invoke-Disable {
     $vol = Get-InstallVolume
     if ($vol -and -not $DryRun -and (Test-Files $vol) -and (Get-CardTier $vol) -eq 'experimental') { if (Remove-VolFile $vol 'ARMED.TXT') { Sync-VolumeToDisk $vol; Log (L 'the pending trial was cancelled' '已取消待执行的试解锁') } }
     $order = Get-DisplayOrder
-    if (-not ($order -contains $guid)) { Log (L 'already OFF' '已经是关闭状态'); return }
+    if (-not ($order -contains $guid)) { if (-not $DryRun) { Clear-OnSince }; Log (L 'already OFF' '已经是关闭状态'); return }
     if ($DryRun) { Log (L 'dry run: would take the boot entry out of the order' '试运行: 将把启动项从启动顺序中移除'); return }
     bcdedit /set '{fwbootmgr}' displayorder $guid /remove | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail (L 'bcdedit failed' 'bcdedit 执行失败') }
+    Clear-OnSince
     Log (L 'OFF: from the next start there is no unlock and no wait. The files stay installed.' '已关闭: 下次开机起不再解锁, 也没有等待。程序文件仍保留在原处。')
 }
 function Invoke-Update {
@@ -660,13 +753,19 @@ function Invoke-Status {
     $gpuInfo = Get-GpuInfo
     $tier = $(if ($vol) { Get-CardTier $vol } else { $(if ($gpuInfo -and $gpuInfo.tier -eq 'verified') { 'verified' } else { 'experimental' }) })
     $trial = $(if ($vol -and $tier -eq 'experimental') { Get-TrialInfo $vol } else { $null })
+    $skip = Get-SkippedStart $guid $pos $last
     $s = [pscustomobject]@{
         installed = [bool]$guid; switch = $(if (-not $guid) { 'none' } elseif ($pos -eq 0) { 'on' } elseif ($pos -gt 0) { 'on-not-first' } else { 'off' })
         entry = $guid; volumeFound = [bool]$vol; filesOk = (Test-Files $vol); mode = (Get-Reg 'Mode'); version = (Get-Reg 'Version')
         enrolled = $profile; lastRun = $last; gpu = $gpuInfo; tier = $tier; experimental = ($tier -eq 'experimental'); trial = $trial; freeMB = $(if ($vol) { [math]::Round($vol.SizeRemaining / 1MB) } else { $null })
+        firmwareSkipped = [bool]$skip; skippedTo = $(if ($skip) { $skip.started } else { $null }); entryName = $EntryName
     }
     if ($Json) { Emit-Json $s; return }
     Log ((L 'installed: {0}   switch: {1}   files: {2}   mode: {3}' '已安装: {0}   开关: {1}   文件: {2}   模式: {3}') -f $s.installed, $s.switch, $s.filesOk, $s.mode)
+    if ($skip) {
+        Log ((L 'at the last start the firmware started "{0}" ({1}), not the boot program, although "{2}" had been put first: the boot program did not run' '上次开机时固件启动的是 "{0}" ({1}), 而不是开机程序, 尽管 "{2}" 已经被排在第一位: 开机程序没有运行') -f $skip.started, $skip.entry, $EntryName) 'WARN'
+        Log ((L 'this board does not follow the boot order set from Windows. In the BIOS boot settings, put "{0}" first (on MSI: Boot Option #1 = UEFI Hard Disk, and "{0}" first under UEFI Hard Disk Drive BBS Priorities). See the README section "The boot program never runs".' '这块主板不按 Windows 设置的启动顺序启动。请在 BIOS 的启动设置里把 "{0}" 排到第一位 (MSI: Boot Option #1 = UEFI Hard Disk, 并在 UEFI Hard Disk Drive BBS Priorities 里把 "{0}" 排第一)。详见 README 的 "开机程序从来没有运行" 一节。') -f $EntryName) 'WARN'
+    }
     Log ((L 'profile enrolled: {0}' '显卡信息已登记: {0}') -f $s.enrolled)
     if ($gpuInfo) { Log ((L 'card: {0} (tier: {1})' '显卡: {0} (级别: {1})') -f $gpuInfo.name, $tier) }
     if ($trial) { Log ((L 'trial: armed={0}  auto-unlock confirmed={1}  last trial={2}' '试解锁: 已开启={0}  已确认自动解锁={1}  最近一次试解锁={2}') -f $trial.armed, $trial.auto, $trial.result) }

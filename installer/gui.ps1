@@ -42,6 +42,8 @@ $Text = @{
         swOn = 'Auto-unlock is on: every start unlocks the card before Windows loads.'
         swOff = 'Auto-unlock is off: the PC starts normally, without unlocking.'
         swNotFirst = 'The boot entry exists but is not first in the boot order; switch it on again.'
+        heroSkipped = 'The boot program did not run at the last start'
+        subSkipped = 'The motherboard started “{0}” instead. This board ignores the boot order set from Windows: in the BIOS boot settings, put “{1}” first. README: “The boot program never runs”.'
         runThis = 'Unlocked at {0}.'; runFailed = 'The boot program ran at {0} but stopped at stage “{1}”. See the boot log.'
         runEarlier = 'Last run {0} was in an earlier start; every restart clears the unlock.'
         noRun = 'No boot log yet.'; restartHint = ' Restart to unlock.'
@@ -98,6 +100,8 @@ $Text = @{
         swOn = '自动解锁已开启：每次开机都会在 Windows 加载前解锁显卡。'
         swOff = '自动解锁已关闭：电脑正常启动，不再解锁。'
         swNotFirst = '启动项存在，但不在启动顺序第一位；请重新打开开关。'
+        heroSkipped = '上次开机时开机程序没有运行'
+        subSkipped = '主板启动的是“{0}”。这块主板不按 Windows 设置的启动顺序启动：请在 BIOS 的启动设置里把“{1}”排到第一位。详见 README“开机程序从来没有运行”。'
         runThis = '解锁于 {0}。'; runFailed = '开机程序于 {0} 运行，但停在“{1}”阶段。详见开机日志。'
         runEarlier = '最近一次运行（{0}）属于更早的开机；每次重启都会清除解锁。'
         noRun = '还没有开机日志。'; restartHint = '重启即可解锁。'
@@ -364,6 +368,7 @@ function Render-Status {
     if (-not $script:statusLoaded) { Set-Hero 'idle' (T 'heroLoading') '' }
     elseif (-not $s) { Set-Hero 'bad' (T 'statusFail') '' }
     elseif (-not $s.installed) { Set-Hero 'idle' (T 'heroNotInstalled') (T 'notInstalledSub') }
+    elseif ($s.firmwareSkipped) { Set-Hero 'bad' (T 'heroSkipped') ((T 'subSkipped') -f $(if ($s.skippedTo) { [string]$s.skippedTo } else { '?' }), [string]$s.entryName) }
     elseif ($s.experimental -and -not ($s.trial -and $s.trial.auto)) {
         $t = $s.trial
         if (-not $s.enrolled -and $s.switch -ne 'on') { Set-Hero 'warn' (T 'heroExpOff') (T 'subExpOff') }

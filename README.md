@@ -117,6 +117,18 @@ To check the speed yourself, run `python tools/bench_gemm.py <label>` (needs PyT
 
 The full Chinese manual is in [docs/MANUAL-zh.md](docs/MANUAL-zh.md). It covers troubleshooting, where the files live and manual removal with `bcdedit`.
 
+## The boot program never runs
+
+The installer starts the boot program through a firmware boot entry, *GPU Unlock (auto)*, which it creates from Windows with `bcdedit` and puts first in the boot order. Some boards do not follow that order. In user reports, several MSI boards and one ASRock board started *Windows Boot Manager* anyway, moved the entry back, or removed it ([#14](../../issues/14), [#16](../../issues/16), [#25](../../issues/25), [#28](../../issues/28), [#32](../../issues/32), [#35](../../issues/35)). The boot program then never runs and writes no boot log. When the firmware reports that it started a different entry, the window says *The boot program did not run at the last start*. On this project's own board (ASUS) the entry works as created.
+
+What worked for users (not tested by this project):
+
+- **MSI.** In the BIOS, set *Boot Option #1* to *UEFI Hard Disk*, and put *GPU Unlock (auto)* first under *UEFI Hard Disk Drive BBS Priorities* ([#28](../../issues/28)). On some MSI boards *GPU Unlock (auto)* is listed directly as a boot option; set it as *Boot Option #1* ([#25](../../issues/25)).
+- **Boot menu.** If the entry is listed in the firmware boot menu (F11 on MSI), starting it from there runs the program for that start ([#25](../../issues/25)).
+- **ASRock.** One user added a second entry for the same file from a UEFI shell with `bcfg boot add`, and that entry started at every boot ([#32](../../issues/32)). This is an advanced step; a wrong command changes the boot order.
+
+A boot order set in the BIOS is not controlled by the window's switch. To turn auto-unlock off, change the BIOS order back as well, or pick *Windows Boot Manager* in the boot menu to skip one start.
+
 ## Risks
 
 - **Black screen.** The boot program writes GPU registers at every start, with nobody watching. If the transaction fails midway, the program halts and asks you to power off, so the PC can hang on a black screen. Hold the power button, then use the boot menu to start *Windows Boot Manager* and turn the switch off. On an experimental card this can happen during the one trial; the trial permission is already used up, so nothing repeats.

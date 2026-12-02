@@ -175,6 +175,9 @@ bcdedit /set {fwbootmgr} displayorder {该标识符} /remove
 ```
 这只是把它从启动顺序里拿掉（相当于"关闭"）。彻底删除再加：`bcdedit /delete {该标识符}`。
 
+**8.7 开机程序从来没有运行（一直没有开机日志）**
+有些主板（用户报告里主要是 MSI，也有 ASRock）不按 Windows 设置的启动顺序启动，会照样启动 Windows Boot Manager，或者把 "GPU Unlock (auto)" 挪到后面、删掉。窗口里如果显示"上次开机时开机程序没有运行"，就是这种情况。处理方法：在 BIOS 的启动设置里把 "GPU Unlock (auto)" 排到第一位（MSI：Boot Option #1 设为 UEFI Hard Disk，并在 UEFI Hard Disk Drive BBS Priorities 里把它排第一）。详细说明和其他用户的做法见 README 的"开机程序从来没有运行"一节。注意：在 BIOS 里设置后，窗口里的开关就关不掉它了，要关闭也得回 BIOS 改。
+
 ---
 
 ## 9. 文件和位置

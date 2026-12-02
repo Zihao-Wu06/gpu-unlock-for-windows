@@ -117,6 +117,18 @@ powershell -ExecutionPolicy Bypass -File core.ps1 install -AcceptExperimental   
 
 完整说明书见 [docs/MANUAL-zh.md](docs/MANUAL-zh.md)，包括排障、文件位置和用 `bcdedit` 手动停用的方法。
 
+## 开机程序从来没有运行
+
+安装程序通过一个固件启动项 *GPU Unlock (auto)* 来启动开机程序：它在 Windows 里用 `bcdedit` 创建这个启动项，并把它排在启动顺序第一位。有些主板不按这个顺序启动。用户报告里，几块 MSI 主板和一块 ASRock 主板仍然启动 *Windows Boot Manager*，或者把这个启动项挪到后面，或者直接删掉（[#14](../../issues/14)、[#16](../../issues/16)、[#25](../../issues/25)、[#28](../../issues/28)、[#32](../../issues/32)、[#35](../../issues/35)）。这时开机程序根本没有运行，也不会写开机日志。如果固件报告它启动的是别的启动项，窗口会显示"上次开机时开机程序没有运行"。在本项目自己的主板（华硕）上，这个启动项可以正常使用。
+
+用户试过有效的做法（本项目没有测试过）：
+
+- **MSI**：在 BIOS 里把 *Boot Option #1* 设为 *UEFI Hard Disk*，并在 *UEFI Hard Disk Drive BBS Priorities* 里把 *GPU Unlock (auto)* 排第一（[#28](../../issues/28)）。有些 MSI 主板会把 *GPU Unlock (auto)* 直接列为启动选项，把它设为 *Boot Option #1* 即可（[#25](../../issues/25)）。
+- **启动菜单**：如果固件启动菜单（MSI 是 F11）里有这个启动项，从那里启动，这一次开机就会运行开机程序（[#25](../../issues/25)）。
+- **ASRock**：有一位用户在 UEFI Shell 里用 `bcfg boot add` 为同一个文件另建了一个启动项，之后每次开机都能启动（[#32](../../issues/32)）。这一步比较进阶，命令写错会改乱启动顺序。
+
+在 BIOS 里设置的启动顺序不受窗口里开关的控制。要关闭自动解锁，也要把 BIOS 里的顺序改回去；只想某一次不解锁，可以在启动菜单里选 *Windows Boot Manager*。
+
 ## 风险
 
 - **可能黑屏**：每次开机都会对显卡写寄存器，没有人在旁边看着。事务中途失败时，程序会停住并要求断电，开机会卡在黑屏。这时长按电源键关机，再开机从启动菜单进 Windows Boot Manager，然后在窗口里把开关关掉。实验性显卡在那一次试解锁里也可能这样；试解锁的许可已经用掉，不会重复。
