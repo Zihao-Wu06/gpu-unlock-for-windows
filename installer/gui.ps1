@@ -87,6 +87,7 @@ $Text = @{
         trialQ = "Arm ONE trial unlock?`r`n`r`nAt the next start the card is unlocked once. If the screen stays black, hold the power button until the PC is off, start it again, pick 'Windows Boot Manager' in the boot menu, and turn the switch off.`r`n`r`nContinue?"
         trialDoneQ = "Trial armed. The next start tries ONE unlock.`r`n`r`nRestart now?"
         installedQExp = "Installed. Restart now?`r`n`r`nThe first start only reads the card and saves its profile. After that, click 「Try unlock once」."
+        mokNote = "Secure Boot is on. Write down this password: {0}`r`n`r`nAt the next start a blue 'Shim UEFI key management' screen appears. Press a key within 10 seconds, choose Enroll MOK > Continue > Yes, type {0}, then choose Reboot. This is needed once; the password is also shown in Activity."
         expNote = "{0} is an EXPERIMENTAL card: this project has not tested it. The first start only reads the card. An unlock is tried only after you arm one trial, and automatic unlock stays off until a trial has worked."
         chkEnableExp = 'Read the card at the next start (nothing is unlocked yet)'; chkExp = 'I understand this card has not been tested by this project'
         partItem = '{0}:   ·   {1} GB free'; sysSuffix = '   ·   system drive'; recSuffix = '   ·   recommended'; usbItem = '{0}:   {1}   ·   {2} MB free'; noneFound = 'None found'
@@ -145,6 +146,7 @@ $Text = @{
         trialQ = "开启一次试解锁？`r`n`r`n下次开机会解锁一次。如果屏幕一直黑屏，请长按电源键直到关机，再开机，在启动菜单里选'Windows Boot Manager'，并把开关关掉。`r`n`r`n继续吗？"
         trialDoneQ = "已开启试解锁。下次开机会尝试解锁一次。`r`n`r`n现在重启吗？"
         installedQExp = "安装完成。现在重启吗？`r`n`r`n第一次开机只会读取显卡信息并保存。之后再点「试解锁一次」。"
+        mokNote = "Secure Boot 已开启。请记下这个密码: {0}`r`n`r`n下次开机会出现蓝色的 'Shim UEFI key management' 界面。请在 10 秒内按任意键, 依次选择 Enroll MOK > Continue > Yes, 输入 {0}, 再选择 Reboot。只需要做一次; 密码也显示在「运行记录」里。"
         expNote = "{0} 是实验性支持的显卡：本项目没有测试过它。第一次开机只读取显卡信息；只有你手动开启一次试解锁后才会尝试解锁，试解锁成功之前自动解锁保持关闭。"
         chkEnableExp = '下次开机读取显卡信息（暂不解锁）'; chkExp = '我了解本项目没有测试过这张显卡'
         partItem = '{0}:   ·   可用 {1} GB'; sysSuffix = '   ·   系统盘'; recSuffix = '   ·   推荐'; usbItem = '{0}:   {1}   ·   可用 {2} MB'; noneFound = '未找到'
@@ -604,6 +606,7 @@ $btnInstall.Add_Click({
             Run-Core $argsText {
                 param($code, $raw2)
                 Refresh-Status
+                if ($code -eq 0 -and "$raw2" -match '\[MOK (\d+)\]') { [System.Windows.Forms.MessageBox]::Show(((T 'mokNote') -f $Matches[1]), (T 'appName'), 'OK', 'Warning') | Out-Null }
                 if ($code -eq 0) { if ((Ask $(if ($script:expInstall) { 'installedQExp' } else { 'installedQ' }) 'Information') -eq 'Yes') { Restart-Soon } }
                 else { [System.Windows.Forms.MessageBox]::Show((T 'installFailed'), (T 'appName'), 'OK', 'Error') | Out-Null }
             }

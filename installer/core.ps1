@@ -1,12 +1,12 @@
 ﻿<#
 GPU Unlock installer core  (GeForce RTX 40 / Windows preboot unlock)
 Every action the GUI offers is implemented here, so it can also be run from a console:
-  core.ps1 check | download | assets | install | trial | enable | disable | status | update | reenroll | uninstall | logs
+  core.ps1 check | download | assets | install | trial | enable | disable | status | update | reenroll | uninstall | logs | secureboot
 Options:  -Mode partition|usb   -Drive E:   -TargetVolume H   -Cache <dir>   -DryRun   -Json   -Yes   -NoEnable   -NoPause   -Lang en|zh   -AcceptExperimental
 EXPERIMENTAL software. It changes the firmware boot order and (partition mode) shrinks a volume. Read README.txt first.
 #>
 param(
-    [Parameter(Position = 0)][ValidateSet('check', 'download', 'assets', 'install', 'enable', 'disable', 'status', 'update', 'reenroll', 'uninstall', 'logs', 'version', 'candidates', 'trial')][string]$Action = 'status',
+    [Parameter(Position = 0)][ValidateSet('check', 'download', 'assets', 'install', 'enable', 'disable', 'status', 'update', 'reenroll', 'uninstall', 'logs', 'version', 'candidates', 'trial', 'secureboot')][string]$Action = 'status',
     [ValidateSet('partition', 'usb')][string]$Mode = 'partition',
     [string]$Drive = '',
     [string]$TargetVolume = '',
@@ -85,9 +85,116 @@ function Get-InstallVolume {
     if ($v.Count -eq 1) { return $v[0] }
     return $null
 }
+# ------------------------------------------------------------------------------------------ Secure Boot (shim + MOK)
+# With Secure Boot on, the firmware only starts signed programs. The boot entry then starts shim (signed by Microsoft, taken from
+# Debian), and shim starts the boot program as its second stage, grubx64.efi, once the program's hash is in the MOK list. The
+# installer asks shim's MokManager to add that hash; the user confirms it once, at the next start, with a one-time password.
+# No signing key is created or stored, and the firmware's own keys (PK, KEK, db, dbx) are never changed.
+$MokGuid = '{605dab50-e046-4300-abb6-3dd810dd8b23}'          # SHIM_LOCK_GUID
+$CertSha256Guid = [Guid]'c1c41626-504c-4092-aca9-41f936934328' # EFI_CERT_SHA256_GUID
+function Test-SecureBoot { try { return [bool](Confirm-SecureBootUEFI) } catch { return $false } }
+function Test-ShimInstall { return ((Get-Reg 'Shim') -eq '1') }
+function Get-BootPath([bool]$Shim) { if ($Shim) { return '\EFI\GPUUNLOCK\shimx64.efi' }; return '\EFI\GPUUNLOCK\gpuunlock.efi' }
+function Get-EfiFiles([bool]$Shim) {
+    # the boot program first: Test-Files and Invoke-Update rely on that order
+    $efi = Join-Path $Payload $Manifest.efi.file
+    if (-not $Shim) { return @([pscustomobject]@{ Src = $efi; Rel = 'EFI\GPUUNLOCK\gpuunlock.efi'; Sha = $Manifest.efi.sha256 }) }
+    $r = @([pscustomobject]@{ Src = $efi; Rel = 'EFI\GPUUNLOCK\grubx64.efi'; Sha = $Manifest.efi.sha256 })
+    foreach ($f in $Manifest.shim.files) { $r += [pscustomobject]@{ Src = (Join-Path $Payload $f.file); Rel = 'EFI\GPUUNLOCK\' + (Split-Path $f.file -Leaf); Sha = $f.sha256 } }
+    return $r
+}
+function Initialize-Firmware {
+    if ('GpuUnlockFw' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System; using System.ComponentModel; using System.Runtime.InteropServices;
+public static class GpuUnlockFw {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)] struct Priv { public uint Count; public long Luid; public uint Attr; }
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref Priv state, uint length, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFirmwareEnvironmentVariableExW(string name, string guid, byte[] buffer, uint size, out uint attributes);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetFirmwareEnvironmentVariableExW(string name, string guid, byte[] value, uint size, uint attributes);
+    static void Enable() {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) throw new Win32Exception();   // TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY
+        try {
+            Priv p = new Priv(); p.Count = 1; p.Attr = 2;                                          // SE_PRIVILEGE_ENABLED
+            if (!LookupPrivilegeValueW(null, "SeSystemEnvironmentPrivilege", out p.Luid)) throw new Win32Exception();
+            if (!AdjustTokenPrivileges(token, false, ref p, 0, IntPtr.Zero, IntPtr.Zero) || Marshal.GetLastWin32Error() != 0) throw new Win32Exception();
+        } finally { CloseHandle(token); }
+    }
+    public static byte[] Get(string name, string guid) {   // null when the variable does not exist
+        Enable(); byte[] b = new byte[1 << 20]; uint attributes;
+        uint n = GetFirmwareEnvironmentVariableExW(name, guid, b, (uint)b.Length, out attributes);
+        if (n == 0) { int e = Marshal.GetLastWin32Error(); if (e == 203) return null; throw new Win32Exception(e); }
+        Array.Resize(ref b, (int)n); return b;
+    }
+    public static void Set(string name, string guid, byte[] value) {   // an empty value deletes the variable
+        Enable();
+        if (!SetFirmwareEnvironmentVariableExW(name, guid, value, (uint)value.Length, 7) && (value.Length > 0 || Marshal.GetLastWin32Error() != 203)) throw new Win32Exception();
+    }
+}
+'@
+}
+function Test-MokEnrolled([string]$Hex) {
+    # MokListRT is shim's runtime copy of the MOK list: EFI_SIGNATURE_LISTs; a SHA-256 entry is a 16-byte owner + the 32-byte hash
+    Initialize-Firmware
+    $d = [GpuUnlockFw]::Get('MokListRT', $MokGuid)
+    for ($p = 0; $d -and $p + 28 -le $d.Length; $p += $size) {
+        $size = [BitConverter]::ToUInt32($d, $p + 16); $head = [BitConverter]::ToUInt32($d, $p + 20); $each = [BitConverter]::ToUInt32($d, $p + 24)
+        if ($size -lt 28 -or $p + $size -gt $d.Length) { break }
+        if ((New-Object Guid (, [byte[]]$d[$p..($p + 15)])) -ne $CertSha256Guid -or $each -ne 48) { continue }
+        for ($q = $p + 28 + $head; $q + 48 -le $p + $size; $q += 48) { if (([BitConverter]::ToString($d, $q + 16, 32) -replace '-', '') -eq $Hex.ToUpper()) { return $true } }
+    }
+    return $false
+}
+function Clear-MokRequest {
+    try { Initialize-Firmware; [GpuUnlockFw]::Set('MokNew', $MokGuid, [byte[]]@()); [GpuUnlockFw]::Set('MokAuth', $MokGuid, [byte[]]@()) } catch { Log (L "could not clear the pending MOK request: $($_.Exception.Message)" "无法清除待处理的 MOK 请求: $($_.Exception.Message)") 'WARN' }
+    Set-Reg 'MokPassword' ''
+}
+function Request-MokEnroll {
+    $hex = $Manifest.efi.authenticode_sha256
+    $known = $false
+    try { $known = Test-MokEnrolled $hex } catch { Log (L "could not read the MOK list ($($_.Exception.Message)); asking for enrollment anyway" "无法读取 MOK 列表 ($($_.Exception.Message)); 仍然申请登记") 'WARN' }
+    if ($known) { if (-not $DryRun) { Set-Reg 'MokPassword' '' }; Log (L 'Secure Boot: this boot program is already in the MOK list' 'Secure Boot: 该开机程序已在 MOK 列表中'); return }
+    if ($DryRun) { Log (L 'dry run: would ask shim''s MokManager to enroll the boot program''s hash at the next start' '试运行: 将请求 shim 的 MokManager 在下次开机时登记开机程序的哈希'); return }
+    $hash = New-Object byte[] 32; for ($i = 0; $i -lt 32; $i++) { $hash[$i] = [Convert]::ToByte($hex.Substring(2 * $i, 2), 16) }
+    # one EFI_SIGNATURE_LIST: type, list size (28 + 48), header size 0, entry size 48; entry = owner GUID + hash (as mokutil writes it)
+    [byte[]]$list = $CertSha256Guid.ToByteArray() + [BitConverter]::GetBytes([uint32]76) + [BitConverter]::GetBytes([uint32]0) + [BitConverter]::GetBytes([uint32]48) + ([Guid]$MokGuid).ToByteArray() + $hash
+    $pw = '{0:D6}' -f (Get-Random -Minimum 0 -Maximum 1000000)   # digits only: the MokManager prompt uses the firmware's US keyboard map
+    # MokAuth = SHA-256(MokNew || password as UTF-16LE): the format MokManager accepts from mokutil
+    [byte[]]$auth = [Security.Cryptography.SHA256]::Create().ComputeHash([byte[]]($list + [Text.Encoding]::Unicode.GetBytes($pw)))
+    Initialize-Firmware
+    [GpuUnlockFw]::Set('MokNew', $MokGuid, $list)
+    [GpuUnlockFw]::Set('MokAuth', $MokGuid, $auth)
+    Set-Reg 'MokPassword' $pw
+    Log (L "Secure Boot: at the next start a blue 'Shim UEFI key management' screen appears. Press a key within 10 seconds, choose 'Enroll MOK', 'Continue', 'Yes', type the password $pw, then choose 'Reboot'. If you miss it, Windows starts without the unlock; run 'core.ps1 secureboot' to ask again. [MOK $pw]" "Secure Boot: 下次开机会出现蓝色的 'Shim UEFI key management' 界面。请在 10 秒内按任意键, 依次选择 'Enroll MOK'、'Continue'、'Yes', 输入密码 $pw, 再选择 'Reboot'。如果错过了, Windows 会照常启动但不解锁; 运行 'core.ps1 secureboot' 可以重新申请。[MOK $pw]")
+}
+function Invoke-SecureBoot {
+    # switch an existing installation to the shim chain (when Secure Boot was turned on later), or ask again for the MOK enrollment
+    if (-not (Test-Admin)) { Fail (L 'administrator rights are required' '需要管理员权限') }
+    $guid = Get-EntryGuid; if (-not $guid) { Fail (L 'not installed' '未安装') }
+    $vol = Get-InstallVolume; if (-not (Test-Files $vol)) { Fail (L 'installed files not found' '找不到已安装的文件') }
+    if (-not (Test-ShimInstall)) {
+        Log (L 'switching the boot entry to shim, so the boot program can start with Secure Boot on' '正在把启动项切换到 shim, 以便在 Secure Boot 开启时启动开机程序')
+        if ($DryRun) { Log (L 'dry run: nothing changed' '试运行: 未做任何更改'); return }
+        foreach ($f in (Get-EfiFiles $true)) { if ((Sha256 $f.Src) -ne $f.Sha) { Fail (L "payload file $($f.Rel) does not match the manifest" "程序包中的 $($f.Rel) 与清单不一致") }; Put-File $f.Src (Join-Path $vol.Path $f.Rel) }
+        Sync-VolumeToDisk $vol
+        foreach ($f in (Get-EfiFiles $true)) { if ((Sha256 (Join-Path $vol.Path $f.Rel)) -ne $f.Sha) { Fail (L "$($f.Rel) on the target does not verify" "目标盘上的 $($f.Rel) 校验失败") } }
+        bcdedit /set $guid path (Get-BootPath $true) | Out-Null
+        if ($LASTEXITCODE -ne 0) { Fail (L 'bcdedit could not set the boot program path' 'bcdedit 无法设置开机程序的路径') }
+        Set-Reg 'Shim' '1'
+        $old = Join-Path $vol.Path 'EFI\GPUUNLOCK\gpuunlock.efi'; if (Test-Path -LiteralPath $old) { [System.IO.File]::Delete($old) }
+        Sync-VolumeToDisk $vol
+    }
+    Request-MokEnroll
+}
+
 function Test-Files($Volume) {
     if (-not $Volume) { return $false }
-    $efi = Join-Path $Volume.Path 'EFI\GPUUNLOCK\gpuunlock.efi'
+    $efi = Join-Path $Volume.Path (Get-EfiFiles (Test-ShimInstall))[0].Rel
     $gsp = Join-Path $Volume.Path 'GPU-UNLOCK\ASSETS\gsp_ga10x.bin'
     return ((Test-Path -LiteralPath $efi) -and (Test-Path -LiteralPath $gsp) -and -not (Test-Path -LiteralPath (Join-Path $Volume.Path 'EFI\Microsoft')))
 }
@@ -270,7 +377,7 @@ public static class GpuUnlockFirmware {
                 $o += $len
             }
         }
-        return [pscustomobject]@{ entry = $name; description = $desc; file = $file; ours = ($file -ieq '\EFI\GPUUNLOCK\gpuunlock.efi') }
+        return [pscustomobject]@{ entry = $name; description = $desc; file = $file; ours = ($file -ieq (Get-BootPath $false) -or $file -ieq (Get-BootPath $true)) }
     } catch { return $null }
 }
 function Get-SkippedStart([string]$Guid, [int]$Pos, $Last) {
@@ -339,9 +446,14 @@ function Invoke-Check {
     $uefi = $false; try { bcdedit /enum '{fwbootmgr}' | Out-Null; $uefi = ($LASTEXITCODE -eq 0) } catch { }
     Add (L 'UEFI boot' 'UEFI 启动') $(if ($uefi) { 'ok' } else { 'fail' }) $(if ($uefi) { L 'firmware boot manager available' '固件启动管理器可用' } else { L 'Legacy/CSM boot detected; UEFI required' '检测到 Legacy/CSM 启动, 需要 UEFI 启动' })
     $sb = $null; try { $sb = Confirm-SecureBootUEFI } catch { }
-    if ($sb -eq $false) { Add (L 'Secure Boot off' 'Secure Boot 已关闭') 'ok' (L 'Secure Boot is disabled (the program is unsigned)' 'Secure Boot 已关闭 (本程序未签名)') }
-    elseif ($sb -eq $true) { Add (L 'Secure Boot off' 'Secure Boot 已关闭') 'fail' (L 'Secure Boot is ON: the unsigned EFI cannot start. Turn it off in the BIOS first' 'Secure Boot 已开启, 未签名的开机程序无法启动。请先在 BIOS 里关闭 Secure Boot') }
-    else { Add (L 'Secure Boot off' 'Secure Boot 已关闭') 'warn' (L 'could not read Secure Boot state' '无法读取 Secure Boot 状态') }
+    if ($sb -eq $false) { Add 'Secure Boot' 'ok' (L 'off: the boot program starts directly' '已关闭: 开机程序直接启动') }
+    elseif ($sb -eq $true) {
+        # shim is signed by the Microsoft UEFI CA (2011 and 2023), the CA some PCs leave out of db ("Microsoft 3rd Party UEFI CA" off)
+        $db = $null; try { $db = [Text.Encoding]::ASCII.GetString((Get-SecureBootUEFI -Name db).Bytes) } catch { }
+        if ($db -and $db -notmatch 'Microsoft Corporation UEFI CA 2011|Microsoft UEFI CA 2023') { Add 'Secure Boot' 'fail' (L 'on, but the firmware does not trust the Microsoft third-party UEFI CA that signed shim. Allow "Microsoft 3rd Party UEFI CA" in the BIOS, or turn Secure Boot off' '已开启, 但固件不信任签署 shim 的 Microsoft 第三方 UEFI CA。请在 BIOS 里允许 "Microsoft 3rd Party UEFI CA", 或关闭 Secure Boot') }
+        else { Add 'Secure Boot' 'ok' (L 'on: the boot program starts through shim (signed by Microsoft); confirm its MOK enrollment once at the next start' '已开启: 开机程序通过 shim (Microsoft 签名) 启动; 下次开机时需确认一次 MOK 登记') }
+    }
+    else { Add 'Secure Boot' 'warn' (L 'could not read Secure Boot state' '无法读取 Secure Boot 状态') }
     $fastStart = $false
     try {
         $hb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction Stop).HiberbootEnabled
@@ -376,7 +488,7 @@ function Invoke-Check {
         if ($mem) { if ($mem -ge $gpu.vram_mib_min -and $mem -le $gpu.vram_mib_max) { Add (L 'Memory size' '显存容量') 'ok' "$mem MiB" } else { Add (L 'Memory size' '显存容量') 'fail' (L "$mem MiB does not match this model (expected $($gpu.vram_mib_min)-$($gpu.vram_mib_max) MiB); modded or non-standard cards are not supported" "$mem MiB 与该型号不符 (应为 $($gpu.vram_mib_min)-$($gpu.vram_mib_max) MiB); 不支持改版或非标准显存的显卡") } }
         else { Add (L 'Memory size' '显存容量') 'warn' (L 'nvidia-smi is not available or did not list this card; VRAM size will be checked again by the boot program' 'nvidia-smi 不可用, 或没有列出这张显卡, 显存容量会由开机程序再次检查') }
     }
-    if ($others.Count -gt 0) { $od = (($others | ForEach-Object { $_.Name }) -join ', ') + (L ' - connect the monitor to the supported card only' ' - 请只把显示器接到受支持的显卡上'); Add (L 'Other display adapters' '其他显示适配器') 'warn' $od } else { Add (L 'Other display adapters' '其他显示适配器') 'ok' (L 'none' '无') }
+    if ($others.Count -gt 0) { $od = (($others | ForEach-Object { $_.Name }) -join ', ') + (L ' - fine if at least one monitor is on the supported card; screens on other adapters are left alone' ' - 只要至少有一台显示器接在受支持的显卡上即可; 其他适配器上的屏幕不受影响'); Add (L 'Other display adapters' '其他显示适配器') 'warn' $od } else { Add (L 'Other display adapters' '其他显示适配器') 'ok' (L 'none' '无') }
     $blState = 'unknown'; try { $blState = (Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop).ProtectionStatus.ToString() } catch { }
     if ($blState -eq 'On') { Add (L 'BitLocker off' 'BitLocker 已关闭') 'fail' (L 'BitLocker protection is ON for the system drive: changing the boot path would trigger recovery. Turn it off first' '系统盘已开启 BitLocker 保护, 更改启动路径会触发恢复。请先关闭 BitLocker') }
     elseif ($blState -eq 'Off') { Add (L 'BitLocker off' 'BitLocker 已关闭') 'ok' (L 'system drive is not protected' '系统盘未受保护') }
@@ -509,8 +621,11 @@ function Invoke-Install {
     $staging = Join-Path $DataDir 'staging'
     Invoke-Download
     Invoke-Assets $staging
-    $efiSrc = Join-Path $Payload $Manifest.efi.file
-    $state = @{ Mode = $Mode }
+    $useShim = Test-SecureBoot
+    $efiFiles = @(Get-EfiFiles $useShim)
+    foreach ($f in $efiFiles) { if ((Sha256 $f.Src) -ne $f.Sha) { Fail (L "payload file $($f.Rel) does not match the manifest" "程序包中的 $($f.Rel) 与清单不一致") } }
+    if ($useShim) { Log (L 'Secure Boot is on: the boot entry will start shim (signed by Microsoft), which starts the boot program once its hash is enrolled' 'Secure Boot 已开启: 启动项将启动 shim (Microsoft 签名), 开机程序的哈希登记后由 shim 启动它') }
+    $state = @{ Mode = $Mode; Shim = $(if ($useShim) { '1' } else { '0' }) }
     if ($gpuNow) { $state.GpuId = $gpuNow.id; $state.GpuName = $gpuNow.name; $state.GpuTier = $gpuNow.tier }
     $tmpLetter = $null      # only set for a USB drive, or for the fallback when the letterless boot entry cannot be made
     $np = $null
@@ -566,14 +681,14 @@ function Invoke-Install {
             $state.KeepLetter = $true
             $dst = $tmpLetter + ':\'
         }
-        Put-File $efiSrc ($dst + 'EFI\GPUUNLOCK\gpuunlock.efi')
+        foreach ($f in $efiFiles) { Put-File $f.Src ($dst + $f.Rel) }
         foreach ($a in $Manifest.assets) { Put-File (Join-Path $staging ('GPU-UNLOCK\ASSETS\' + $a.file)) ($dst + 'GPU-UNLOCK\ASSETS\' + $a.file) }
         $lic = Join-Path $staging 'GPU-UNLOCK\ASSETS\NVIDIA-LICENSE'
         if (Test-Path -LiteralPath $lic) { Put-File $lic ($dst + 'GPU-UNLOCK\ASSETS\NVIDIA-LICENSE') }
         Put-File (Join-Path $Payload 'LICENSE-GPL-2.0.txt') ($dst + 'GPU-UNLOCK\LICENSE-GPL-2.0.txt')
         fsutil volume dismount ($dst.TrimEnd('\')) | Out-Null
         Start-Sleep -Seconds 2
-        if ((Sha256 ($dst + 'EFI\GPUUNLOCK\gpuunlock.efi')) -ne $Manifest.efi.sha256) { Fail (L 'EFI on the target does not verify' '目标盘上的开机程序校验失败') }
+        foreach ($f in $efiFiles) { if ((Sha256 ($dst + $f.Rel)) -ne $f.Sha) { Fail (L "$($f.Rel) on the target does not verify" "目标盘上的 $($f.Rel) 校验失败") } }
         foreach ($a in $Manifest.assets) { if ((Sha256 ($dst + 'GPU-UNLOCK\ASSETS\' + $a.file)) -ne $a.sha256) { Fail (L "$($a.file) on the target does not verify" "目标盘上的 $($a.file) 校验失败") } }
         Log (L 'all files verified on the target volume (re-read after dismount)' '目标卷上的所有文件均已校验 (卸载后重新读取)')
         if ($Mode -eq 'partition') { $vol = Get-Volume -Partition (Get-Partition -DiskNumber $np.DiskNumber -PartitionNumber $np.PartitionNumber) } else { $vol = Get-Volume -DriveLetter $tmpLetter }
@@ -595,7 +710,7 @@ function Invoke-Install {
         if (-not $m.Success) { Fail (L 'could not create the firmware boot entry' '无法创建固件启动项') }
         $guid = $m.Value
         $state.EntryGuid = $guid
-        bcdedit /set $guid path '\EFI\GPUUNLOCK\gpuunlock.efi' | Out-Null
+        bcdedit /set $guid path (Get-BootPath $useShim) | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail (L 'bcdedit could not set the boot program path' 'bcdedit 无法设置开机程序的路径') }
         bcdedit /set $guid device $bcdDevice | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail (L 'bcdedit could not point the entry at the target volume' 'bcdedit 无法把启动项指向目标卷') }
@@ -604,6 +719,7 @@ function Invoke-Install {
         Set-Reg 'EfiSha256' $Manifest.efi.sha256
         Set-Reg 'InstalledAt' (Get-Date).ToString('s')
         Log (L "boot entry $guid created" "已创建启动项 $guid")
+        if ($useShim) { Request-MokEnroll }
     } catch {
         Log (L "install failed: $($_.Exception.Message) - rolling back" "安装失败: $($_.Exception.Message) - 正在回滚") 'ERROR'
         Invoke-Rollback $state $(if ($Mode -eq 'partition') { $tmpLetter } else { $null })
@@ -634,6 +750,7 @@ function Invoke-Rollback($State, $TmpLetter) {
             $sp = Get-Partition | Where-Object { $_.Guid -eq $State.ShrunkGuid } | Select-Object -First 1
             if ($sp) { $max = (Get-PartitionSupportedSize -DiskNumber $sp.DiskNumber -PartitionNumber $sp.PartitionNumber).SizeMax; Resize-Partition -DiskNumber $sp.DiskNumber -PartitionNumber $sp.PartitionNumber -Size $max }
         }
+        if ($State.Shim -eq '1' -and $State.EntryGuid) { Clear-MokRequest }   # the MOK request is made after the entry
         if (Test-Path $RegPath) { Remove-Item -Path $RegPath -Recurse -Force }
         Log (L 'rollback finished' '回滚完成') 'WARN'
     } catch { Log (L "rollback incomplete: $($_.Exception.Message). Check Disk Management and 'bcdedit /enum firmware'." "回滚未完成: $($_.Exception.Message)。请检查磁盘管理和 'bcdedit /enum firmware'。") 'ERROR' }
@@ -698,27 +815,29 @@ function Invoke-Update {
     if (-not (Test-Admin)) { Fail (L 'administrator rights are required' '需要管理员权限') }
     $guid = Get-EntryGuid; if (-not $guid) { Fail (L 'not installed' '未安装') }
     $vol = Get-InstallVolume; if (-not (Test-Files $vol)) { Fail (L 'installed files not found' '找不到已安装的文件') }
-    $src = Join-Path $Payload $Manifest.efi.file
-    if ((Sha256 $src) -ne $Manifest.efi.sha256) { Fail (L 'payload EFI does not match the manifest' '程序包中的开机程序与清单不一致') }
-    $dst = Join-Path $vol.Path 'EFI\GPUUNLOCK\gpuunlock.efi'
-    $cur = Sha256 $dst
-    if ($cur -eq $Manifest.efi.sha256) { if (-not $DryRun) { Set-Reg 'EfiSha256' $Manifest.efi.sha256; Set-Reg 'Version' $Manifest.version }; Log (L 'the boot program is already up to date' '开机程序已是最新版本'); return }
-    Log ((L 'updating the boot program {0} -> {1}' '正在更新开机程序 {0} -> {1}') -f $cur.Substring(0, 12), $Manifest.efi.sha256.Substring(0, 12))
-    if ($DryRun) { Log (L 'dry run: nothing changed' '试运行: 未做任何更改'); return }
-    $bak = $dst + '.old'
-    # .NET file calls: Copy-Item and Remove-Item do not work on the letterless \\?\Volume{guid}\ path
-    [System.IO.File]::Copy($dst, $bak, $true)
-    try {
-        [System.IO.File]::Copy($src, $dst, $true)
-        if ((Sha256 $dst) -ne $Manifest.efi.sha256) { throw (L 'the new file does not verify' '新文件校验失败') }
-    } catch { [System.IO.File]::Copy($bak, $dst, $true); [System.IO.File]::Delete($bak); Sync-VolumeToDisk $vol; Fail (L "update failed ($($_.Exception.Message)); the previous program was restored" "更新失败 ($($_.Exception.Message)), 已恢复为原来的程序") }
-    [System.IO.File]::Delete($bak)
-    [void](Remove-VolFile $vol 'CONFIG.TXT')
-    Sync-VolumeToDisk $vol
-    if ((Sha256 $dst) -ne $Manifest.efi.sha256) { Fail (L 'the new boot program does not verify after the volume was re-read' '重新读取分区后, 新的开机程序校验失败') }
-    Set-Reg 'EfiSha256' $Manifest.efi.sha256
-    Set-Reg 'Version' $Manifest.version
-    Log (L 'updated. The saved card profile is kept.' '已更新, 已保存的显卡信息保留。')
+    $shim = Test-ShimInstall
+    $files = @(Get-EfiFiles $shim)
+    foreach ($f in $files) { if ((Sha256 $f.Src) -ne $f.Sha) { Fail (L "payload file $($f.Rel) does not match the manifest" "程序包中的 $($f.Rel) 与清单不一致") } }
+    $stale = @($files | Where-Object { $p = Join-Path $vol.Path $_.Rel; -not (Test-Path -LiteralPath $p) -or (Sha256 $p) -ne $_.Sha })
+    if ($stale.Count -eq 0) { if (-not $DryRun) { Set-Reg 'EfiSha256' $Manifest.efi.sha256; Set-Reg 'Version' $Manifest.version }; Log (L 'the boot program is already up to date' '开机程序已是最新版本') }
+    else {
+        Log ((L 'updating {0}' '正在更新 {0}') -f (($stale | ForEach-Object { Split-Path $_.Rel -Leaf }) -join ', '))
+        if ($DryRun) { Log (L 'dry run: nothing changed' '试运行: 未做任何更改'); return }
+        # .NET file calls: Copy-Item and Remove-Item do not work on the letterless \\?\Volume{guid}\ path
+        $baks = @(); foreach ($f in $stale) { $p = Join-Path $vol.Path $f.Rel; if (Test-Path -LiteralPath $p) { [System.IO.File]::Copy($p, $p + '.old', $true); $baks += $p } }
+        try {
+            foreach ($f in $stale) { $p = Join-Path $vol.Path $f.Rel; Put-File $f.Src $p; if ((Sha256 $p) -ne $f.Sha) { throw (L 'the new file does not verify' '新文件校验失败') } }
+        } catch { foreach ($p in $baks) { [System.IO.File]::Copy($p + '.old', $p, $true); [System.IO.File]::Delete($p + '.old') }; Sync-VolumeToDisk $vol; Fail (L "update failed ($($_.Exception.Message)); the previous program was restored" "更新失败 ($($_.Exception.Message)), 已恢复为原来的程序") }
+        foreach ($p in $baks) { [System.IO.File]::Delete($p + '.old') }
+        [void](Remove-VolFile $vol 'CONFIG.TXT')
+        Sync-VolumeToDisk $vol
+        foreach ($f in $stale) { if ((Sha256 (Join-Path $vol.Path $f.Rel)) -ne $f.Sha) { Fail (L 'the new boot program does not verify after the volume was re-read' '重新读取分区后, 新的开机程序校验失败') } }
+        Set-Reg 'EfiSha256' $Manifest.efi.sha256
+        Set-Reg 'Version' $Manifest.version
+        Log (L 'updated. The saved card profile is kept.' '已更新, 已保存的显卡信息保留。')
+    }
+    # a new boot program has a new hash, so it needs a new MOK enrollment; an installation made with Secure Boot off is switched to shim
+    if ($shim) { Request-MokEnroll } elseif (Test-SecureBoot) { Invoke-SecureBoot }
 }
 function Invoke-Reenroll {
     $vol = Get-InstallVolume; if (-not (Test-Files $vol)) { Fail (L 'installation not found' '找不到已安装的内容') }
@@ -759,6 +878,11 @@ function Invoke-Status {
         entry = $guid; volumeFound = [bool]$vol; filesOk = (Test-Files $vol); mode = (Get-Reg 'Mode'); version = (Get-Reg 'Version')
         enrolled = $profile; lastRun = $last; gpu = $gpuInfo; tier = $tier; experimental = ($tier -eq 'experimental'); trial = $trial; freeMB = $(if ($vol) { [math]::Round($vol.SizeRemaining / 1MB) } else { $null })
         firmwareSkipped = [bool]$skip; skippedTo = $(if ($skip) { $skip.started } else { $null }); entryName = $EntryName
+        secureBoot = (Test-SecureBoot); shim = (Test-ShimInstall); mokPassword = $null
+    }
+    if ($s.shim -and (Get-Reg 'MokPassword')) {
+        $known = $false; try { $known = Test-MokEnrolled $Manifest.efi.authenticode_sha256 } catch { }
+        if ($known) { Set-Reg 'MokPassword' '' } else { $s.mokPassword = Get-Reg 'MokPassword' }
     }
     if ($Json) { Emit-Json $s; return }
     Log ((L 'installed: {0}   switch: {1}   files: {2}   mode: {3}' '已安装: {0}   开关: {1}   文件: {2}   模式: {3}') -f $s.installed, $s.switch, $s.filesOk, $s.mode)
@@ -767,6 +891,9 @@ function Invoke-Status {
         Log ((L 'this board does not follow the boot order set from Windows. In the BIOS boot settings, put "{0}" first (on MSI: Boot Option #1 = UEFI Hard Disk, and "{0}" first under UEFI Hard Disk Drive BBS Priorities). See the README section "The boot program never runs".' '这块主板不按 Windows 设置的启动顺序启动。请在 BIOS 的启动设置里把 "{0}" 排到第一位 (MSI: Boot Option #1 = UEFI Hard Disk, 并在 UEFI Hard Disk Drive BBS Priorities 里把 "{0}" 排第一)。详见 README 的 "开机程序从来没有运行" 一节。') -f $EntryName) 'WARN'
     }
     Log ((L 'profile enrolled: {0}' '显卡信息已登记: {0}') -f $s.enrolled)
+    Log ((L 'Secure Boot: {0}   started through shim: {1}' 'Secure Boot: {0}   通过 shim 启动: {1}') -f $s.secureBoot, $s.shim)
+    if ($s.mokPassword) { Log ((L "MOK enrollment pending: confirm it in MokManager at the next start with the password {0} [MOK {0}]" "MOK 登记待确认: 下次开机时在 MokManager 中用密码 {0} 确认 [MOK {0}]") -f $s.mokPassword) }
+    elseif ($s.installed -and $s.secureBoot -and -not $s.shim) { Log (L "Secure Boot is on but this installation starts the boot program directly, which the firmware refuses: run 'core.ps1 secureboot'" "Secure Boot 已开启, 但本安装直接启动开机程序, 固件会拒绝它: 请运行 'core.ps1 secureboot'") 'WARN' }
     if ($gpuInfo) { Log ((L 'card: {0} (tier: {1})' '显卡: {0} (级别: {1})') -f $gpuInfo.name, $tier) }
     if ($trial) { Log ((L 'trial: armed={0}  auto-unlock confirmed={1}  last trial={2}' '试解锁: 已开启={0}  已确认自动解锁={1}  最近一次试解锁={2}') -f $trial.armed, $trial.auto, $trial.result) }
     if ($last) {
@@ -796,6 +923,9 @@ function Invoke-Uninstall {
         Remove-BootEntry $guid
         Log (L 'boot entry removed' '启动项已删除')
     }
+    # a MOK request nobody confirmed yet would otherwise pop up the next time any shim runs (a hash already enrolled stays: it only
+    # lets this exact boot program run through a shim, and removing it would need another confirmation at start-up)
+    if (Get-Reg 'MokPassword') { Clear-MokRequest }
     if ($mode -eq 'partition') {
         $pg = Get-Reg 'PartitionGuid'; $sg = Get-Reg 'ShrunkGuid'
         $np = if ($pg) { Get-Partition | Where-Object { $_.Guid -eq $pg } | Select-Object -First 1 } else { $null }
@@ -829,6 +959,7 @@ try {
         'update' { Invoke-Update }
         'reenroll' { Invoke-Reenroll }
         'trial' { Invoke-Trial }
+        'secureboot' { Invoke-SecureBoot }
         'uninstall' { Invoke-Uninstall }
         'logs' { Invoke-Logs }
         'candidates' { Invoke-Candidates }

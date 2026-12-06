@@ -2,7 +2,8 @@
 /* Derived from the v0.3 handoff path exercised on this user's single AD103. */
 #include <Protocol/LoadedImage.h>
 #include <Protocol/SimpleFileSystem.h>
-static EFI_GUID FsGuid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,LoadedGuid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
+static EFI_GUID FsGuid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,LoadedGuid=EFI_LOADED_IMAGE_PROTOCOL_GUID,
+  ShimLoadedGuid={0x6e6baeb8,0x7108,0x4179,{0x94,0x9d,0xa3,0x49,0x34,0x15,0xec,0x97}};   /* SHIM_LOADED_IMAGE_GUID, shim 16 */
 static const CHAR16 WindowsPath[]=L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
 static EFI_HANDLE WindowsImage,WindowsVolume;
 static EFI_DEVICE_PATH_PROTOCOL *WindowsDevicePath;
@@ -69,9 +70,13 @@ static EFI_STATUS PreloadWindows(VOID) {
   s=Gu.bs->LoadImage(FALSE,Gu.image,WindowsDevicePath,NULL,0,&WindowsImage);
   GuLog("Windows LoadImage=%#llx\n",(unsigned long long)s);
   if(EFI_ERROR(s))return s;
-  EFI_LOADED_IMAGE_PROTOCOL *li=NULL;
+  EFI_LOADED_IMAGE_PROTOCOL *li=NULL;VOID *shim=NULL;
   s=Gu.bs->HandleProtocol(WindowsImage,&LoadedGuid,(VOID**)&li);
-  if(EFI_ERROR(s)||!li||li->DeviceHandle!=WindowsVolume||li->ImageCodeType!=EfiLoaderCode)return EFI_COMPROMISED_DATA;
+  /* With Secure Boot on, this program runs as the second stage of shim, and shim 16 hooks LoadImage: the image it loads carries
+     shim's loaded-image protocol and leaves ImageCodeType at 0. That protocol stands in for the EfiLoaderCode check. */
+  BOOLEAN by_shim=!EFI_ERROR(Gu.bs->HandleProtocol(WindowsImage,&ShimLoadedGuid,&shim));
+  GuLog("Windows image loaded_by_shim=%u\n",(unsigned)by_shim);
+  if(EFI_ERROR(s)||!li||li->DeviceHandle!=WindowsVolume||(li->ImageCodeType!=EfiLoaderCode&&!by_shim))return EFI_COMPROMISED_DATA;
   return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
 }
 static EFI_STATUS VerifySelectors(const char *phase) {

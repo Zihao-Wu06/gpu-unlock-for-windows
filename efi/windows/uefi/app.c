@@ -32,8 +32,11 @@ static VOID ConfigLog(const UINT32 *Config) {
   for(UINTN i=0;i<64;i+=4)GuLog("config[%02x]=%08x %08x %08x %08x\n",
     (unsigned)(i*4),Config[i],Config[i+1],Config[i+2],Config[i+3]);
 }
+/* Exactly one lit GOP must sit on the target card. A lit GOP that resolves to a different PCI device (a monitor on the iGPU or
+   on another adapter) is not touched by the release and reconnect, so it is counted and logged but does not fail the check;
+   a lit GOP without a device path or a PCI parent still fails it, as before. */
 static BOOLEAN DisplayCheck(VOID) {
-  EFI_HANDLE *handles=NULL;UINTN count=0,physical=0,matched=0;
+  EFI_HANDLE *handles=NULL;UINTN count=0,physical=0,matched=0,other=0;
   EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&GopGuid,NULL,&count,&handles);
   if(status==EFI_NOT_FOUND && ExpectDetached)return GuLogReady();
   if(EFI_ERROR(status) || count>128 || (count && !handles)){if(handles)GuFree(handles);return FALSE;}
@@ -42,11 +45,12 @@ static BOOLEAN DisplayCheck(VOID) {
     status=Gu.bs->HandleProtocol(handles[i],&GopGuid,(VOID **)&g);
     if(EFI_ERROR(status) || !g || !g->Mode){status=EFI_COMPROMISED_DATA;break;}
     if(!g->Mode->FrameBufferBase && !g->Mode->FrameBufferSize)continue;
-    physical++;
     status=Gu.bs->HandleProtocol(handles[i],&PathGuid,(VOID **)&path);
-    if(EFI_ERROR(status) || !path){status=EFI_UNSUPPORTED;break;}
+    if(EFI_ERROR(status) || !path){physical++;status=EFI_UNSUPPORTED;break;}
     EFI_HANDLE parent=NULL;status=Gu.bs->LocateDevicePath(&PciGuid,&path,&parent);
-    if(EFI_ERROR(status) || parent!=Gu.handle){status=EFI_UNSUPPORTED;break;}
+    if(EFI_ERROR(status) || !parent){physical++;status=EFI_UNSUPPORTED;break;}
+    if(parent!=Gu.handle){other++;continue;}
+    physical++;
     if(!g->Mode->Info || g->Mode->SizeOfInfo<sizeof(*g->Mode->Info) ||
        !g->Mode->FrameBufferSize || !g->Mode->Info->VerticalResolution ||
        !g->Mode->Info->HorizontalResolution || g->Mode->Info->PixelFormat>PixelBlueGreenRedReserved8BitPerColor ||
@@ -57,8 +61,8 @@ static BOOLEAN DisplayCheck(VOID) {
     matched++;
   }
   GuFree(handles);
-  GuLog("GOP physical=%zu target=%zu expect_detached=%u status=%#llx\n",(size_t)physical,(size_t)matched,
-    ExpectDetached,(unsigned long long)status);
+  GuLog("GOP physical=%zu target=%zu other_adapters=%zu expect_detached=%u status=%#llx\n",(size_t)physical,(size_t)matched,
+    (size_t)other,ExpectDetached,(unsigned long long)status);
   return !EFI_ERROR(status) && physical==matched && matched==(ExpectDetached?0U:1U) && GuLogReady();
 }
 #include "handoff.inc"
@@ -283,12 +287,12 @@ static EFI_STATUS ForEachPair(char *Text,PairFn Fn,VOID *Context) {
 }
 /* Cards this program accepts. chipset is BOOT0 bits 28:20 (AD102 0x192, AD103 0x193, AD104 0x194); the full BOOT0 value is
  * recorded at enrollment and must read back identically on every later boot. vram_* bound the VRAM register (MiB).
- * Only the RTX 4090 is validated on hardware by this project (verified). The others follow the upstream evidence and
- * stay in the trial flow: nothing is written to the card until the user arms one trial and it succeeds. */
+ * The RTX 4090 is validated on hardware by this project and the RTX 4080 16 GB by user reports on several boards (verified).
+ * The others follow the upstream evidence and stay in the trial flow: nothing is written to the card until the user arms one trial and it succeeds. */
 typedef struct {UINT16 device;UINT16 chipset;const char *name;UINT32 vram_min,vram_max;BOOLEAN verified;} GU_CHIP;
 static const GU_CHIP Chips[]={
   {0x2684,0x192,"GeForce RTX 4090",24512,24576,TRUE},
-  {0x2704,0x193,"GeForce RTX 4080",16256,16384,FALSE},
+  {0x2704,0x193,"GeForce RTX 4080",16256,16384,TRUE},
   {0x2702,0x193,"GeForce RTX 4080 SUPER",16256,16384,FALSE},
   {0x2705,0x193,"GeForce RTX 4070 Ti SUPER",16256,16384,FALSE},
   {0x2689,0x192,"GeForce RTX 4070 Ti SUPER (AD102)",16256,16384,FALSE},
