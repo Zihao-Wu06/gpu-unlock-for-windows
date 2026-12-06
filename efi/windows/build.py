@@ -112,6 +112,55 @@ def inspect_pe(data: bytes) -> dict:
             "relocations": True, "size": len(data), "sha256": sha256(data)}
 
 
+# shim (the Microsoft-signed loader used with Secure Boot on) refuses a second stage without a .sbat section.
+SBAT = (b"sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
+        b"gpuunlock,1,GPU Unlock,gpuunlock,0.4.0,https://github.com/Zihao-Wu06/gpu-unlock-for-windows\n")
+
+
+def add_sbat(data: bytes) -> bytes:
+    """Append a .sbat section, as objcopy --add-section does for GRUB. Deterministic, so builds stay reproducible."""
+    def u16(offset): return struct.unpack_from("<H", data, offset)[0]
+    def u32(offset): return struct.unpack_from("<I", data, offset)[0]
+    def up(value, align): return (value + align - 1) & ~(align - 1)
+    pe = u32(60)
+    opt = pe + 24
+    count = u16(pe+6)
+    table = opt + u16(pe+20)
+    section_align, file_align = u32(opt+32), u32(opt+36)
+    headers = u32(opt+60)
+    if u32(opt+112+4*8+4) or table + 40 * (count + 1) > headers:
+        raise ValueError("no room for a .sbat section header, or the image is already signed")
+    last = max(range(count), key=lambda i: u32(table+40*i+12))
+    virtual = up(u32(table+40*last+12) + u32(table+40*last+8), section_align)
+    raw = up(len(data), file_align)
+    size = up(len(SBAT), file_align)
+    out = bytearray(data.ljust(raw, b"\0") + SBAT.ljust(size, b"\0"))
+    struct.pack_into("<8sIIIIIIHHI", out, table + 40 * count, b".sbat", len(SBAT), virtual, size, raw,
+                     0, 0, 0, 0, 0x40000040)   # initialized, read-only data
+    struct.pack_into("<H", out, pe+6, count + 1)
+    struct.pack_into("<I", out, opt+56, up(virtual + len(SBAT), section_align))   # SizeOfImage
+    return bytes(out)
+
+
+def authenticode_sha256(data: bytes) -> str:
+    """PE Authenticode SHA-256 of an unsigned image: the hash shim looks up in MokList (enrolled by the installer)."""
+    def u16(offset): return struct.unpack_from("<H", data, offset)[0]
+    def u32(offset): return struct.unpack_from("<I", data, offset)[0]
+    pe = u32(60)
+    opt = pe + 24
+    if u32(opt+112+4*8+4):
+        raise ValueError("expected an unsigned image")
+    checksum, security = opt + 64, opt + 112 + 4 * 8
+    headers = u32(opt+60)
+    h = hashlib.sha256(data[:checksum] + data[checksum+4:security] + data[security+8:headers])
+    table = opt + u16(pe+20)
+    sections = sorted((u32(s+20), u32(s+16)) for s in (table + 40 * i for i in range(u16(pe+6))) if u32(s+16))
+    for pointer, size in sections:
+        h.update(data[pointer:pointer+size])
+    h.update(data[headers + sum(size for _, size in sections):])   # trailing data, counted as shim counts it
+    return h.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["probe", "unlock", "generic"])
@@ -157,7 +206,9 @@ def main():
                 UEFI / "edk2/MdePkg/Include/X64"]
     subprocess.run([args.zig, "cc", *flags, *(f"-I{p}" for p in includes),
                     *(str(UEFI / (s + ".c")) for s in sources), "-o", str(image)], check=True)
+    image.write_bytes(add_sbat(image.read_bytes()))
     report = inspect_pe(image.read_bytes())
+    report["authenticode_sha256"] = authenticode_sha256(image.read_bytes())
     report.update(mode=args.mode, profile=profile, hardware_tested=False, uefi_vm_tested=False,
                   probe_version=4 if args.mode == "probe" else None,
                   builder_sha256=sha256(Path(__file__).read_bytes()),
@@ -169,7 +220,8 @@ def main():
     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
     shutil.copyfile(ROOT / "windows/THIRD_PARTY_NOTICES.md", output / "THIRD_PARTY_NOTICES.md")
     shutil.copytree(UEFI / "LICENSES", output / "LICENSES")
-    print(f"Built {image}\nSHA256 {report['sha256']}\nHardware validation pending.")
+    print(f"Built {image}\nSHA256 {report['sha256']}\nAuthenticode SHA256 {report['authenticode_sha256']}\n"
+          "Hardware validation pending.")
 
 
 if __name__ == "__main__":

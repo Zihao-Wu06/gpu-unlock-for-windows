@@ -4,7 +4,7 @@
 
 A one-click Windows installer that turns on the full-rate **FP32-accumulate tensor-core path** of GeForce RTX 40-series cards at every start, before Windows loads the NVIDIA driver. It comes with a small GUI and an on/off switch.
 
-> **Experimental. Only the RTX 4090 has been tested by this project; the RTX 4080 (16 GB) is verified by a user report.** The other RTX 40-series cards are supported but untested (see [Supported cards](#supported-cards)). At every start it changes the firmware boot order and writes GPU registers. Read [Risks](#risks) first. Use at your own risk.
+> **Experimental. The RTX 4090 has been tested by this project; the RTX 4080 (16 GB) is verified by user reports on several boards.** The other RTX 40-series cards are supported but untested (see [Supported cards](#supported-cards)). At every start it changes the firmware boot order and writes GPU registers. Read [Risks](#risks) first. Use at your own risk.
 
 ![Main window](docs/images/main-en.png)
 
@@ -34,11 +34,11 @@ Matrix-math throughput on the one card tested (**RTX 4090** 24 GB, 450 W limit, 
 
 ## Supported cards
 
-Made for **GeForce RTX 40-series** cards: RTX 4090, 4080, 4080 SUPER, 4070 Ti SUPER, 4070 Ti, 4070 SUPER and 4070 (standard memory sizes, one card per PC). **The RTX 4090 was tested by this project, and the RTX 4080 (16 GB) is verified by a user report ([#8](../../issues/8)); the other cards are untested.**
+Made for **GeForce RTX 40-series** cards: RTX 4090, 4080, 4080 SUPER, 4070 Ti SUPER, 4070 Ti, 4070 SUPER and 4070 (standard memory sizes, one card per PC). **The RTX 4090 was tested by this project, and the RTX 4080 (16 GB) is verified by user reports ([#8](../../issues/8), [#9](../../issues/9), [#11](../../issues/11), [#18](../../issues/18), [#23](../../issues/23)); the other cards are untested.**
 
 The RTX 4070 Ti SUPER exists with two different chips: the common AD103 version (PCI ID `10DE:2705`) and a later AD102 version (`10DE:2689`, a cut-down RTX 4090 chip). Both are accepted. The AD102 version was added from the public PCI ID list and press reports after a user report; this project has never run on one.
 
-The RTX 4080 (16 GB, `10DE:2704`) is **verified by a user report** ([#8](../../issues/8)), not by this project's own tests: on one PC (Ryzen 7 7800X3D, Windows 11, driver 617.42) the trial unlocked, automatic unlock then worked at every start over several cold boots, and the user measured FP16 matrix math with FP32 accumulate going from 92.7 to 178.1 TFLOPS. It still follows the careful path below, because one report from one PC is not a test of every board. On a second 4080 (ASUS ROG STRIX Z790-E, [#9](../../issues/9)) the previous build unlocked the card but stopped at the display handoff, and the screen stayed black until the PC was powered off; setting a display mode on the reconnected output, as the reporter did, fixed it three times out of three. The current build contains the same idea, written here and not yet tested on that board.
+The RTX 4080 (16 GB, `10DE:2704`) is **verified by user reports**, not by this project's own tests, so it now installs like the 4090: no trial step, auto-unlock from the first start. Cards from Palit, MSI, Inno3D, ASUS and others unlocked and kept unlocking at every start on Intel and AMD boards ([#8](../../issues/8), [#11](../../issues/11), [#18](../../issues/18), [#23](../../issues/23)); one user measured FP16 matrix math with FP32 accumulate going from 92.7 to 178.1 TFLOPS. On an ASUS ROG STRIX Z790-E ([#9](../../issues/9)) an older build stopped at the display handoff with a black screen; the display-mode step added since fixed it. A Palit RTX 4080 on an ASUS Z790 board also unlocked with Secure Boot on, started through shim, on version 0.4.0. Two reports stopped safely before anything was written: a board whose firmware never ran the boot entry ([#16](../../issues/16)) and a card left bus-mastering by the firmware ([#21](../../issues/21)).
 
 The RTX 4080 SUPER (16 GB, `10DE:2702`, stock memory) has **one user report** ([#28](../../issues/28)), also not this project's own test: on a Gainward card (MSI MAG B650 TOMAHAWK WIFI, Ryzen 7 7800X3D, Windows 11, driver 621.01) the trial unlocked with a single display, automatic unlock then worked at every start, and BF16 matrix math with FP32 accumulate went from 92.2 to 161.3 TFLOPS at the same clocks. With three displays on the card the trial stopped cleanly at `ownership` until the reporter built pull request [#4](../../pull/4), which is not part of this build. Like the 4080, it still follows the careful path below.
 
@@ -48,7 +48,7 @@ On every card other than the RTX 4090 the program is more careful (all of it can
 2. **One trial.** You click **Try unlock once**. The next start tries a single unlock. The permission is used up *before* the attempt, so if the screen stays black, nothing repeats.
 3. **Automatic only after it worked.** **Turn on auto-unlock** only appears after a trial was verified on your PC. Until then the switch only keeps the boot program on (it reads the card and waits); you can switch it off at any time, which also cancels a pending trial.
 
-Not supported: RTX 4090 D, 48 GB modded cards, laptop GPUs, RTX 4060 series, 30- and 50-series, more than one supported card in a PC. The installer refuses these cards, and it warns when another display adapter is present (the boot program itself refuses to run unless the screen is on the supported card).
+Not supported: RTX 4090 D, 48 GB modded cards, laptop GPUs, RTX 4060 series, 30- and 50-series, more than one supported card in a PC. The installer refuses these cards, and it warns when another display adapter is present (the boot program itself refuses to run unless a screen is on the supported card).
 
 If you try another card, please [open an issue](../../issues/new/choose) with the result, successful or not.
 
@@ -61,19 +61,19 @@ The installer's **Check system** button checks each of these and refuses to inst
 | GPU | Exactly one supported card (see above), with its standard memory size (24 GB for the 4090, 16 GB for the 4080 family and 4070 Ti SUPER, 12 GB for the 4070 Ti, 4070 SUPER and 4070) |
 | OS | Windows 10 / 11, 64-bit |
 | Boot | UEFI (not Legacy/CSM) |
-| Secure Boot | **Off** (the boot program is unsigned) |
+| Secure Boot | Off, or on with a one-time confirmation at the next start (see [Secure Boot](#secure-boot)) |
 | BitLocker / Device Encryption | **Off** (changing the boot path would trigger recovery) |
-| Display | Connected to the supported card only |
+| Display | At least one monitor on the supported card. More monitors on that card, or on the iGPU or another adapter, are fine |
 | Space | An NTFS volume on a GPT disk that can shrink by 304 MiB, or a FAT32 USB drive with 150 MB free; about 400 MB for the downloads (the check wants at least 1 GB free on the drive that holds the cache) |
 
-**Not supported:** 48 GB modded cards, RTX 4090 D, laptop GPUs, multi-GPU, Secure Boot on.
+**Not supported:** 48 GB modded cards, RTX 4090 D, laptop GPUs, multi-GPU.
 
 ## Tested vs untested
 
 | Verified on the test PC | Not verified |
 |---|---|
 | Windows 11 Pro 24H2 (26100), driver 610.88 | Windows 10, Home and Server editions |
-| The trial flow (read only, wait, one trial, confirm), forced onto the 4090 with a `trial_required=1` profile key | **Every card other than the 4090.** The RTX 4080 16 GB is confirmed by a user report (see Supported cards), not by this project. The chip table and the VRAM and chip-id checks for AD103 and AD104 are written from upstream documentation, and the entry for the AD102 4070 Ti SUPER from the public PCI ID list; apart from that one 4080 report, none of them was ever run on such a card |
+| The trial flow (read only, wait, one trial, confirm), forced onto the 4090 with a `trial_required=1` profile key | **Every card other than the 4090 and the 4080.** The RTX 4080 16 GB is confirmed by user reports (see Supported cards), not by this project. The chip table and the VRAM and chip-id checks for AD103 and AD104 are written from upstream documentation, and the entry for the AD102 4070 Ti SUPER from the public PCI ID list; apart from user reports, none of them was ever run on such a card |
 | ASUS ROG STRIX Z790-H (BIOS 3107), i7-14700KF, ASUS RTX 4090 | Other boards and other 4090 brands; some firmware ignores or resets boot-order changes made from Windows |
 | Install, uninstall (the volume is restored to its exact size), switch on/off, re-enroll | USB-drive mode, rollback after a failed install |
 | First-start enrollment plus unlock, unlock after cold boot and restart, more than 10 successful unlocks | Behaviour after sleep (S3; the unlock is expected to be lost), with Fast Startup on, after Windows or BIOS updates |
@@ -84,7 +84,7 @@ The installer's **Check system** button checks each of these and refuses to inst
 
 ## Install
 
-1. Turn **Secure Boot off** in the BIOS, and **BitLocker / Device Encryption off** in Windows. Back up important data.
+1. Turn **BitLocker / Device Encryption off** in Windows. Back up important data. Secure Boot may stay on (see [Secure Boot](#secure-boot)).
 2. Download the release zip (or clone this repository), open `installer\` and double-click **`GPU-Unlock-Installer.cmd`**. Accept the administrator prompt.
 3. Click **Check system**. Every item must say *Pass*; a *Warning* is advisory (an experimental card always shows one).
 4. Click **Install…**, choose the internal partition (recommended) or a USB drive, tick the risk box (and, for an experimental card, the extra box), and click **Install**.
@@ -99,10 +99,25 @@ powershell -ExecutionPolicy Bypass -File core.ps1 check
 powershell -ExecutionPolicy Bypass -File core.ps1 install -Mode partition -TargetVolume D -DryRun
 powershell -ExecutionPolicy Bypass -File core.ps1 trial        # experimental cards: arm one trial unlock
 powershell -ExecutionPolicy Bypass -File core.ps1 enable | disable | status | logs | reenroll | uninstall
+powershell -ExecutionPolicy Bypass -File core.ps1 secureboot     # Secure Boot on: switch to shim and/or ask again for the MOK enrollment
 powershell -ExecutionPolicy Bypass -File core.ps1 install -AcceptExperimental   # needed for an experimental card
 ```
 
 `-DryRun` prints the plan without changing anything. `-Lang en|zh` picks the output language.
+
+## Secure Boot
+
+Secure Boot can stay on. The firmware then only starts signed programs, so the installer adds two more files to `\EFI\GPUUNLOCK\`: **shim** (`shimx64.efi`, the boot loader Linux distributions use, signed by Microsoft; this is Debian's shim 16.1, unmodified) and its key manager **MokManager** (`mmx64.efi`). The boot entry starts shim, and shim starts the boot program (saved as `grubx64.efi`, the name shim looks for) once the program's SHA-256 hash is in shim's MOK list.
+
+The installer asks for that enrollment; you confirm it **once**, at the next start:
+
+1. A blue *Shim UEFI key management* screen appears. Press a key within 10 seconds.
+2. Choose **Enroll MOK**, then **Continue**, then **Yes**.
+3. Type the 6-digit password the installer showed you (also in *Activity*, and in `core.ps1 status`), then choose **Reboot**.
+
+No signing key is created, and the firmware's own Secure Boot keys are never changed: only this exact boot program is allowed, by its hash. If you miss the screen, Windows starts without the unlock; run `core.ps1 secureboot` to ask again. After an update (new boot program, new hash) the same confirmation is needed once more. An installation made with Secure Boot off keeps working while it stays off; after turning Secure Boot on, run `core.ps1 secureboot` (or `update`) to switch it to shim.
+
+Shim is signed by the *Microsoft UEFI CA* (the third-party CA, 2011 and 2023). Some PCs ship with that CA disabled ("Allow Microsoft 3rd Party UEFI CA" off); **Check system** fails then, and you need to allow it in the BIOS or turn Secure Boot off. Uninstalling removes shim with the rest; an enrolled hash stays in the MOK list but only ever allows this exact program to run through a shim.
 
 ## Daily use
 
@@ -132,7 +147,7 @@ A boot order set in the BIOS is not controlled by the window's switch. To turn a
 ## Risks
 
 - **Black screen.** The boot program writes GPU registers at every start, with nobody watching. If the transaction fails midway, the program halts and asks you to power off, so the PC can hang on a black screen. Hold the power button, then use the boot menu to start *Windows Boot Manager* and turn the switch off. On an experimental card this can happen during the one trial; the trial permission is already used up, so nothing repeats.
-- **Other cards are mostly untested.** For every card except the RTX 4090 the settings come from upstream documentation, not from this project's tests (the RTX 4080 16 GB has one successful user report, [#8](../../issues/8)). A wrong value is meant to make the program stop before writing (the card must match its chip id, memory size and cold-state registers), but this has not been exercised on those cards.
+- **Other cards are mostly untested.** For every card except the RTX 4090 the settings come from upstream documentation, not from this project's tests (the RTX 4080 16 GB has several successful user reports, see Supported cards). A wrong value is meant to make the program stop before writing (the card must match its chip id, memory size and cold-state registers), but this has not been exercised on those cards.
 - **Fast Startup.** With Fast Startup on, *Shut down* resumes a saved Windows session instead of starting fresh. That was not tested, and it can clash with files the boot program changes. **Check system** warns about it; turn it off or always use *Restart*.
 - **Disk changes.** Partition mode shrinks one of your volumes. Back up first.
 - **Unsigned code.** The scripts and the EFI program are unsigned, so antivirus or SmartScreen may warn. You can build the EFI yourself and compare hashes; see [efi/README.md](efi/README.md).
@@ -142,7 +157,7 @@ A boot order set in the BIOS is not controlled by the window's switch. To turn a
 
 | Path | Contents |
 |---|---|
-| `installer/` | `GPU-Unlock-Installer.cmd`, `gui.ps1` (WinForms GUI), `core.ps1` (all actions), `payload/` (the prebuilt `gpuunlock.efi`, the hash manifest and the local firmware tools) |
+| `installer/` | `GPU-Unlock-Installer.cmd`, `gui.ps1` (WinForms GUI), `core.ps1` (all actions), `payload/` (the prebuilt `gpuunlock.efi`, Debian's signed shim for Secure Boot, the hash manifest and the local firmware tools) |
 | `efi/` | Complete source of `gpuunlock.efi`, its build script, and the patch against upstream |
 | `.github/` | Issue templates, including a report form for other cards |
 | `tools/bench_gemm.py` | A/B benchmark |

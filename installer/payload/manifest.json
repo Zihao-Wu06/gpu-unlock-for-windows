@@ -1,10 +1,18 @@
 {
   "product": "GPU Unlock for GeForce RTX 40 (Windows preboot)",
-  "version": "0.3.0-experimental",
+  "version": "0.4.0-experimental",
   "efi": {
     "file": "gpuunlock.efi",
-    "size": 96256,
-    "sha256": "e2780f1a0790c5684b6555480aad8a7794f7e04ffa3f54b885bceb5c539bc231"
+    "size": 97280,
+    "sha256": "8fadec4bb6d4a88fe1f832ac56148c6b9bd52c7e473b2bd5dac47c6694161c76",
+    "authenticode_sha256": "68b24c631f0d816d3edcf6eab9f22d56f52f2a7fe5786e5169d1d4eb67a7ccf6"
+  },
+  "shim": {
+    "source": "Debian 13 packages shim-signed 1.51~1+deb13u1+16.1-2~deb13u1 and shim-helpers-amd64-signed 1+16.1+2~deb13u1 (amd64)",
+    "files": [
+      { "file": "shim/shimx64.efi", "size": 1036152, "sha256": "e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b" },
+      { "file": "shim/mmx64.efi", "size": 873904, "sha256": "30ea13138310f0819c1d875fcf3a6cdce8a1607cfd7578053a2df894a41630ae" }
+    ]
   },
   "supported": {
     "gpus": [
@@ -18,7 +26,7 @@
       {
         "id": "2704",
         "name": "GeForce RTX 4080",
-        "tier": "experimental",
+        "tier": "verified",
         "vram_mib_min": 16100,
         "vram_mib_max": 16500
       },
