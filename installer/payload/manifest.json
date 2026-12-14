@@ -18,7 +18,7 @@
       {
         "id": "2704",
         "name": "GeForce RTX 4080",
-        "tier": "experimental",
+        "tier": "verified",
         "vram_mib_min": 16100,
         "vram_mib_max": 16500
       },

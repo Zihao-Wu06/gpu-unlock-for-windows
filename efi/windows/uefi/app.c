@@ -283,12 +283,12 @@ static EFI_STATUS ForEachPair(char *Text,PairFn Fn,VOID *Context) {
 }
 /* Cards this program accepts. chipset is BOOT0 bits 28:20 (AD102 0x192, AD103 0x193, AD104 0x194); the full BOOT0 value is
  * recorded at enrollment and must read back identically on every later boot. vram_* bound the VRAM register (MiB).
- * Only the RTX 4090 is validated on hardware by this project (verified). The others follow the upstream evidence and
- * stay in the trial flow: nothing is written to the card until the user arms one trial and it succeeds. */
+ * The RTX 4090 is validated on hardware by this project and the RTX 4080 16 GB by user reports on several boards (verified).
+ * The others follow the upstream evidence and stay in the trial flow: nothing is written to the card until the user arms one trial and it succeeds. */
 typedef struct {UINT16 device;UINT16 chipset;const char *name;UINT32 vram_min,vram_max;BOOLEAN verified;} GU_CHIP;
 static const GU_CHIP Chips[]={
   {0x2684,0x192,"GeForce RTX 4090",24512,24576,TRUE},
-  {0x2704,0x193,"GeForce RTX 4080",16256,16384,FALSE},
+  {0x2704,0x193,"GeForce RTX 4080",16256,16384,TRUE},
   {0x2702,0x193,"GeForce RTX 4080 SUPER",16256,16384,FALSE},
   {0x2705,0x193,"GeForce RTX 4070 Ti SUPER",16256,16384,FALSE},
   {0x2689,0x192,"GeForce RTX 4070 Ti SUPER (AD102)",16256,16384,FALSE},
