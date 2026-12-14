@@ -61,12 +61,12 @@ RTX 4080 SUPER（16 GB，`10DE:2702`，原厂显存）有**一份用户报告**�
 | 显卡 | 恰好一张受支持的显卡（见上），显存为标准容量（4090 为 24 GB，4080 系列和 4070 Ti SUPER 为 16 GB，4070 Ti、4070 SUPER、4070 为 12 GB） |
 | 系统 | Windows 10 / 11，64 位 |
 | 启动方式 | UEFI（不是 Legacy/CSM） |
-| Secure Boot | **必须关闭**（开机程序没有签名） |
+| Secure Boot | 关闭；或开启，但下次开机时需确认一次（见 [Secure Boot](#secure-boot)） |
 | BitLocker / 设备加密 | **必须关闭**（改启动路径会触发恢复密钥） |
 | 显示器 | 只接在这张受支持的显卡上 |
 | 空间 | GPT 磁盘上一个能缩小 304 MiB 的 NTFS 卷，或一个有 150 MB 空闲的 FAT32 U 盘；下载另需约 400 MB（检查要求缓存所在的盘至少有 1 GB 空闲） |
 
-**不支持**：48 GB 魔改卡、4090 D、笔记本显卡、多显卡、Secure Boot 开启。
+**不支持**：48 GB 魔改卡、4090 D、笔记本显卡、多显卡。
 
 ## 已验证与未验证
 
@@ -84,7 +84,7 @@ RTX 4080 SUPER（16 GB，`10DE:2702`，原厂显存）有**一份用户报告**�
 
 ## 安装
 
-1. 在 BIOS 里**关闭 Secure Boot**；在 Windows 里**关闭 BitLocker / 设备加密**。重要数据先备份。
+1. 在 Windows 里**关闭 BitLocker / 设备加密**。重要数据先备份。Secure Boot 可以保持开启（见 [Secure Boot](#secure-boot)）。
 2. 下载发布包（或克隆本仓库），打开 `installer\`，双击 **`GPU-Unlock-Installer.cmd`**，在弹出的管理员提示里选"是"。
 3. 点 **"检查系统"**，所有项都要显示"通过"；"注意"只是提醒（实验性显卡一定会有一条）。
 4. 点 **"安装…"**，选内部硬盘小分区（推荐）或 U 盘，勾选风险确认（实验性显卡还要勾选额外的一项），点 **"开始安装"**。
@@ -99,10 +99,28 @@ powershell -ExecutionPolicy Bypass -File core.ps1 check
 powershell -ExecutionPolicy Bypass -File core.ps1 install -Mode partition -TargetVolume D -DryRun
 powershell -ExecutionPolicy Bypass -File core.ps1 trial        # 实验性显卡: 开启一次试解锁
 powershell -ExecutionPolicy Bypass -File core.ps1 enable | disable | status | logs | reenroll | uninstall
+powershell -ExecutionPolicy Bypass -File core.ps1 secureboot     # Secure Boot 开启时: 切换到 shim 和/或重新申请 MOK 登记
+
 powershell -ExecutionPolicy Bypass -File core.ps1 install -AcceptExperimental   # 实验性显卡需要加这个参数
 ```
 
 `-DryRun` 只打印计划，不做任何改动；`-Lang en|zh` 指定输出语言。
+
+## Secure Boot
+
+Secure Boot 可以保持开启。此时固件只启动有签名的程序，所以安装程序会在 `\EFI\GPUUNLOCK\` 里多放两个文件：**shim**（`shimx64.efi`，Linux 发行版使用的引导程序，有 Microsoft 签名；这里是 Debian 的 shim 16.1，未修改）和它的密钥管理器 **MokManager**（`mmx64.efi`）。启动项先启动 shim，开机程序（保存为 `grubx64.efi`，即 shim 寻找的文件名）的 SHA-256 哈希登记到 shim 的 MOK 列表后，由 shim 启动它。
+
+安装程序会申请这次登记，你只需在下次开机时确认**一次**：
+
+1. 出现蓝色的 *Shim UEFI key management* 界面，在 10 秒内按任意键。
+2. 依次选择 **Enroll MOK**、**Continue**、**Yes**。
+3. 输入安装程序显示的 6 位数字密码（"运行记录"和 `core.ps1 status` 里也有），然后选择 **Reboot**。
+
+不会生成任何签名密钥，也不会修改固件自身的 Secure Boot 密钥：只按哈希放行这一个开机程序。如果错过了这个界面，Windows 会照常启动但不解锁；运行 `core.ps1 secureboot` 可以重新申请。更新后（开机程序变了，哈希也变了）需要再确认一次。在 Secure Boot 关闭时做的安装，只要 Secure Boot 保持关闭就照常工作；之后开启 Secure Boot 的话，运行 `core.ps1 secureboot`（或 `update`）把它切换到 shim。
+
+shim 由 *Microsoft UEFI CA*（第三方 CA，2011 和 2023 版）签名。有些电脑出厂时禁用了这个 CA（"Allow Microsoft 3rd Party UEFI CA" 关闭），此时"检查系统"不通过，需要在 BIOS 里允许它，或关闭 Secure Boot。卸载会连同 shim 一起删除；已登记的哈希会留在 MOK 列表里，但它只允许这一个程序通过 shim 运行。
+
+
 
 ## 日常使用
 

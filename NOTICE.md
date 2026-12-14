@@ -13,6 +13,7 @@ This project is licensed under **GPL-2.0-only** (see `LICENSE`). It is not affil
 | Preserved notices | `efi/windows/uefi/LICENSES/` (EDK2, NVIDIA MIT, NVIDIA driver, CMP 40HX MIT) | as stated in each file |
 | `installer/payload/tools/firmware/` and `installer/payload/tools/windows/prepare_assets.py` (local firmware extraction and generation) | brandonjank/gpu-unlock-ada `firmware/` and `windows/prepare_assets.py`, same commit, unmodified | GPL-2.0-only; provenance in `installer/payload/tools/firmware/NOTICE.md` |
 | `installer/` scripts, `tools/`, docs | this project | GPL-2.0-only |
+| `installer/payload/shim/shimx64.efi`, `mmx64.efi` (used only with Secure Boot on) | [shim](https://github.com/rhboot/shim) 16.1 as built and signed by Debian: `shimx64.efi.signed` from `shim-signed_1.51~1+deb13u1+16.1-2~deb13u1_amd64.deb` (signed by Microsoft, UEFI CA 2011 and 2023) and `mmx64.efi.signed` from `shim-helpers-amd64-signed_1+16.1+2~deb13u1_amd64.deb` (signed by Debian), both from deb.debian.org, unmodified | BSD-2-Clause (`installer/payload/shim/COPYRIGHT`, `debian-copyright.txt`); the binaries also contain OpenSSL and EDK2 code under their own licenses. Source: Debian source package `shim` 16.1-2~deb13u1 |
 
 Full provenance of the UEFI code is in `efi/windows/THIRD_PARTY_NOTICES.md`. Per-file copyright headers are preserved.
 
