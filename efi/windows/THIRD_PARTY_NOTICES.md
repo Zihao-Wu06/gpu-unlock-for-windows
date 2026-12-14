@@ -17,6 +17,10 @@ than requiring another board's value of 7; pin the measured SS1 for unlock
 preflight; log Secure Boot state and support firmware-authorized execution with
 Secure Boot enabled without changing any firmware trust variables.
 
+Changes dated 2026-12-06 (GPU Unlock for Windows), multiple displays:
+`ownership.c` tolerates unlit display children of the target card (pull request
+#4) and `DisplayCheck()` in `app.c` ignores lit displays on other PCI adapters.
+
 Probe version 3 adds bounded firmware-view backups, repeated PROM sampling,
 selected register and boot-state snapshots, USB readback verification, and an
 offline capture inspector. The register selection follows this repository's
