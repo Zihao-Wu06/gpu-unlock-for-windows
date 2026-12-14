@@ -51,13 +51,13 @@
 | 显卡 | **恰好一张**受支持的显卡：RTX 4090（已验证）、RTX 4080（已有用户报告验证，见下）；或 4080 SUPER、4070 Ti SUPER（AD103 版 `10DE:2705` 和 AD102 版 `10DE:2689` 都可以）、4070 Ti、4070 SUPER、4070（**实验性**，见下）。显存为标准容量 |
 | 系统 | Windows 10 / 11，64 位 |
 | 启动方式 | UEFI（不是传统 BIOS/CSM） |
-| Secure Boot | **必须关闭**（程序没有签名） |
+| Secure Boot | 关闭；或开启，但下次开机时需在蓝色的 MokManager 界面确认一次（见 5.1） |
 | BitLocker | **必须关闭**（改启动路径会触发恢复） |
 | 显示器 | 只接在这张显卡上（建议只接一根线）。只接在核显上时，程序会在显示检查处安全停下、Windows 照常启动，但这次试解锁的许可会用掉 |
 | 权限 | 管理员 |
 | 空间 | 一个可缩小 304 MiB 的 NTFS 卷（GPT 磁盘），或一个有 150 MB 空闲的 FAT32 U 盘；下载约需 400 MB（检查要求缓存所在的盘至少有 1 GB 空闲） |
 
-**不支持**：48 GB 魔改卡、4090 D、笔记本显卡、RTX 4060 系列、30 系和 50 系、多显卡、Secure Boot 开启的系统；有核显的配置可能被程序拒绝（它要求固件里恰好只有这张显卡的一个显示输出）。
+**不支持**：48 GB 魔改卡、4090 D、笔记本显卡、RTX 4060 系列、30 系和 50 系、多显卡；有核显的配置可能被程序拒绝（它要求固件里恰好只有这张显卡的一个显示输出）。
 
 **4090 以外的显卡**：本项目没有这些卡，**自己从没在它们上测试过**，支持依据别人的报告（见 README）；其中 RTX 4080 16 GB 已有一份用户报告确认可用（https://github.com/Zihao-Wu06/gpu-unlock-for-windows/issues/8），但仍和其他卡一样走分步流程。另一块不同主板上的 4080（https://github.com/Zihao-Wu06/gpu-unlock-for-windows/issues/9）用旧版会卡在显示交接处、黑屏到断电；当前版本加了对应的修复，但还没在那块板上测过。分步流程如下：
 1. 安装时窗口会多一个确认项；安装后第一次开机**只读取**显卡信息，不向显卡写任何内容；
@@ -83,7 +83,7 @@
 ## 5. 安装
 
 **准备**
-1. 在 BIOS 里把 **Secure Boot 关掉**；在 Windows 里关掉 **BitLocker**（"设备加密"也要关）。
+1. 在 Windows 里关掉 **BitLocker**（"设备加密"也要关）。Secure Boot 可以保持开启（见 5.1）。
 2. 重要数据先备份。
 3. 保存好手头工作，安装后需要重启。
 4. 电脑要能联网（下载约 330 MB）。不能联网的话，见 8.4 手动放缓存。
@@ -107,6 +107,21 @@ powershell -ExecutionPolicy Bypass -File core.ps1 install -Mode usb -Drive E:
 加 `-DryRun` 只打印计划不做任何改动。加 `-Lang zh` 或 `-Lang en` 指定输出语言（不加时沿用窗口里选的语言，否则跟随 Windows 显示语言）。
 
 ---
+
+### 5.1 Secure Boot 开启时
+
+Secure Boot 可以保持开启。此时固件只启动有签名的程序，所以安装程序会在 `\EFI\GPUUNLOCK\` 里多放两个文件：**shim**（`shimx64.efi`，Linux 发行版使用的引导程序，有 Microsoft 签名；这里是 Debian 的 shim 16.1，未修改）和它的密钥管理器 **MokManager**（`mmx64.efi`）。启动项先启动 shim，开机程序（保存为 `grubx64.efi`，即 shim 寻找的文件名）的 SHA-256 哈希登记到 shim 的 MOK 列表后，由 shim 启动它。
+
+安装程序会申请这次登记，你只需在下次开机时确认**一次**：
+
+1. 出现蓝色的 *Shim UEFI key management* 界面，在 10 秒内按任意键。
+2. 依次选择 **Enroll MOK**、**Continue**、**Yes**。
+3. 输入安装程序显示的 6 位数字密码（"运行记录"和 `core.ps1 status` 里也有），然后选择 **Reboot**。
+
+不会生成任何签名密钥，也不会修改固件自身的 Secure Boot 密钥：只按哈希放行这一个开机程序。如果错过了这个界面，Windows 会照常启动但不解锁；运行 `core.ps1 secureboot` 可以重新申请。更新后（开机程序变了，哈希也变了）需要再确认一次。在 Secure Boot 关闭时做的安装，只要 Secure Boot 保持关闭就照常工作；之后开启 Secure Boot 的话，运行 `core.ps1 secureboot`（或 `update`）把它切换到 shim。
+
+shim 由 *Microsoft UEFI CA*（第三方 CA，2011 和 2023 版）签名。有些电脑出厂时禁用了这个 CA（"Allow Microsoft 3rd Party UEFI CA" 关闭），此时"检查系统"不通过，需要在 BIOS 里允许它，或关闭 Secure Boot。卸载会连同 shim 一起删除；已登记的哈希会留在 MOK 列表里，但它只允许这一个程序通过 shim 运行。
+
 
 ## 6. 日常使用
 
@@ -142,7 +157,7 @@ powershell -ExecutionPolicy Bypass -File core.ps1 install -Mode usb -Drive E:
 **8.1 "检查系统"有"未通过"**
 | 提示 | 处理 |
 |---|---|
-| Secure Boot 开启 | 进 BIOS 关闭 Secure Boot |
+| Secure Boot：固件不信任 Microsoft 第三方 UEFI CA | 在 BIOS 里允许 "Microsoft 3rd Party UEFI CA"，或关闭 Secure Boot |
 | BitLocker 开启 | 关闭 BitLocker / 设备加密 |
 | 找不到支持的显卡 / 显存容量不符 | 本工具只支持 README 里列出的 RTX 40 系型号，且要标准显存容量；改版显存的卡不支持 |
 | 没有可缩小的卷 | 改用 U 盘模式，或用磁盘管理释放空间 |

@@ -61,12 +61,12 @@ The installer's **Check system** button checks each of these and refuses to inst
 | GPU | Exactly one supported card (see above), with its standard memory size (24 GB for the 4090, 16 GB for the 4080 family and 4070 Ti SUPER, 12 GB for the 4070 Ti, 4070 SUPER and 4070) |
 | OS | Windows 10 / 11, 64-bit |
 | Boot | UEFI (not Legacy/CSM) |
-| Secure Boot | **Off** (the boot program is unsigned) |
+| Secure Boot | Off, or on with a one-time confirmation at the next start (see [Secure Boot](#secure-boot)) |
 | BitLocker / Device Encryption | **Off** (changing the boot path would trigger recovery) |
 | Display | Connected to the supported card only |
 | Space | An NTFS volume on a GPT disk that can shrink by 304 MiB, or a FAT32 USB drive with 150 MB free; about 400 MB for the downloads (the check wants at least 1 GB free on the drive that holds the cache) |
 
-**Not supported:** 48 GB modded cards, RTX 4090 D, laptop GPUs, multi-GPU, Secure Boot on.
+**Not supported:** 48 GB modded cards, RTX 4090 D, laptop GPUs, multi-GPU.
 
 ## Tested vs untested
 
@@ -84,7 +84,7 @@ The installer's **Check system** button checks each of these and refuses to inst
 
 ## Install
 
-1. Turn **Secure Boot off** in the BIOS, and **BitLocker / Device Encryption off** in Windows. Back up important data.
+1. Turn **BitLocker / Device Encryption off** in Windows. Back up important data. Secure Boot may stay on (see [Secure Boot](#secure-boot)).
 2. Download the release zip (or clone this repository), open `installer\` and double-click **`GPU-Unlock-Installer.cmd`**. Accept the administrator prompt.
 3. Click **Check system**. Every item must say *Pass*; a *Warning* is advisory (an experimental card always shows one).
 4. Click **Install…**, choose the internal partition (recommended) or a USB drive, tick the risk box (and, for an experimental card, the extra box), and click **Install**.
@@ -99,10 +99,28 @@ powershell -ExecutionPolicy Bypass -File core.ps1 check
 powershell -ExecutionPolicy Bypass -File core.ps1 install -Mode partition -TargetVolume D -DryRun
 powershell -ExecutionPolicy Bypass -File core.ps1 trial        # experimental cards: arm one trial unlock
 powershell -ExecutionPolicy Bypass -File core.ps1 enable | disable | status | logs | reenroll | uninstall
+powershell -ExecutionPolicy Bypass -File core.ps1 secureboot     # Secure Boot on: switch to shim and/or ask again for the MOK enrollment
+
 powershell -ExecutionPolicy Bypass -File core.ps1 install -AcceptExperimental   # needed for an experimental card
 ```
 
 `-DryRun` prints the plan without changing anything. `-Lang en|zh` picks the output language.
+
+## Secure Boot
+
+Secure Boot can stay on. The firmware then only starts signed programs, so the installer adds two more files to `\EFI\GPUUNLOCK\`: **shim** (`shimx64.efi`, the boot loader Linux distributions use, signed by Microsoft; this is Debian's shim 16.1, unmodified) and its key manager **MokManager** (`mmx64.efi`). The boot entry starts shim, and shim starts the boot program (saved as `grubx64.efi`, the name shim looks for) once the program's SHA-256 hash is in shim's MOK list.
+
+The installer asks for that enrollment; you confirm it **once**, at the next start:
+
+1. A blue *Shim UEFI key management* screen appears. Press a key within 10 seconds.
+2. Choose **Enroll MOK**, then **Continue**, then **Yes**.
+3. Type the 6-digit password the installer showed you (also in *Activity*, and in `core.ps1 status`), then choose **Reboot**.
+
+No signing key is created, and the firmware's own Secure Boot keys are never changed: only this exact boot program is allowed, by its hash. If you miss the screen, Windows starts without the unlock; run `core.ps1 secureboot` to ask again. After an update (new boot program, new hash) the same confirmation is needed once more. An installation made with Secure Boot off keeps working while it stays off; after turning Secure Boot on, run `core.ps1 secureboot` (or `update`) to switch it to shim.
+
+Shim is signed by the *Microsoft UEFI CA* (the third-party CA, 2011 and 2023). Some PCs ship with that CA disabled ("Allow Microsoft 3rd Party UEFI CA" off); **Check system** fails then, and you need to allow it in the BIOS or turn Secure Boot off. Uninstalling removes shim with the rest; an enrolled hash stays in the MOK list but only ever allows this exact program to run through a shim.
+
+
 
 ## Daily use
 
@@ -142,7 +160,7 @@ A boot order set in the BIOS is not controlled by the window's switch. To turn a
 
 | Path | Contents |
 |---|---|
-| `installer/` | `GPU-Unlock-Installer.cmd`, `gui.ps1` (WinForms GUI), `core.ps1` (all actions), `payload/` (the prebuilt `gpuunlock.efi`, the hash manifest and the local firmware tools) |
+| `installer/` | `GPU-Unlock-Installer.cmd`, `gui.ps1` (WinForms GUI), `core.ps1` (all actions), `payload/` (the prebuilt `gpuunlock.efi`, Debian's signed shim for Secure Boot, the hash manifest and the local firmware tools) |
 | `efi/` | Complete source of `gpuunlock.efi`, its build script, and the patch against upstream |
 | `.github/` | Issue templates, including a report form for other cards |
 | `tools/bench_gemm.py` | A/B benchmark |

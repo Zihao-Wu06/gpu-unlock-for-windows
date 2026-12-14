@@ -17,6 +17,12 @@ than requiring another board's value of 7; pin the measured SS1 for unlock
 preflight; log Secure Boot state and support firmware-authorized execution with
 Secure Boot enabled without changing any firmware trust variables.
 
+Changes dated 2026-12-06 (GPU Unlock for Windows), Secure Boot: `build.py`
+appends a `.sbat` section and reports the Authenticode SHA-256, and
+`handoff.inc` accepts a Windows boot manager loaded through shim 16's
+`LoadImage` hook, so the program can run as the second stage of shim with
+Secure Boot on.
+
 Probe version 3 adds bounded firmware-view backups, repeated PROM sampling,
 selected register and boot-state snapshots, USB readback verification, and an
 offline capture inspector. The register selection follows this repository's

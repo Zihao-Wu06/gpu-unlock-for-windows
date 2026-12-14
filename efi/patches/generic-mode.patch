@@ -1,9 +1,77 @@
+diff --git a/windows/THIRD_PARTY_NOTICES.md b/windows/THIRD_PARTY_NOTICES.md
+index da83d30..560ad37 100644
+--- a/windows/THIRD_PARTY_NOTICES.md
++++ b/windows/THIRD_PARTY_NOTICES.md
+@@ -17,6 +17,12 @@ than requiring another board's value of 7; pin the measured SS1 for unlock
+ preflight; log Secure Boot state and support firmware-authorized execution with
+ Secure Boot enabled without changing any firmware trust variables.
+ 
++Changes dated 2026-12-06 (GPU Unlock for Windows), Secure Boot: `build.py`
++appends a `.sbat` section and reports the Authenticode SHA-256, and
++`handoff.inc` accepts a Windows boot manager loaded through shim 16's
++`LoadImage` hook, so the program can run as the second stage of shim with
++Secure Boot on.
++
+ Probe version 3 adds bounded firmware-view backups, repeated PROM sampling,
+ selected register and boot-state snapshots, USB readback verification, and an
+ offline capture inspector. The register selection follows this repository's
 diff --git a/windows/build.py b/windows/build.py
-index bc8bdd0..cf73c21 100644
+index bc8bdd0..1e363de 100644
 --- a/windows/build.py
 +++ b/windows/build.py
-@@ -114,7 +114,7 @@ def inspect_pe(data: bytes) -> dict:
+@@ -112,9 +112,58 @@ def inspect_pe(data: bytes) -> dict:
+             "relocations": True, "size": len(data), "sha256": sha256(data)}
  
+ 
++# shim (the Microsoft-signed loader used with Secure Boot on) refuses a second stage without a .sbat section.
++SBAT = (b"sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
++        b"gpuunlock,1,GPU Unlock,gpuunlock,0.4.0,https://github.com/Zihao-Wu06/gpu-unlock-for-windows\n")
++
++
++def add_sbat(data: bytes) -> bytes:
++    """Append a .sbat section, as objcopy --add-section does for GRUB. Deterministic, so builds stay reproducible."""
++    def u16(offset): return struct.unpack_from("<H", data, offset)[0]
++    def u32(offset): return struct.unpack_from("<I", data, offset)[0]
++    def up(value, align): return (value + align - 1) & ~(align - 1)
++    pe = u32(60)
++    opt = pe + 24
++    count = u16(pe+6)
++    table = opt + u16(pe+20)
++    section_align, file_align = u32(opt+32), u32(opt+36)
++    headers = u32(opt+60)
++    if u32(opt+112+4*8+4) or table + 40 * (count + 1) > headers:
++        raise ValueError("no room for a .sbat section header, or the image is already signed")
++    last = max(range(count), key=lambda i: u32(table+40*i+12))
++    virtual = up(u32(table+40*last+12) + u32(table+40*last+8), section_align)
++    raw = up(len(data), file_align)
++    size = up(len(SBAT), file_align)
++    out = bytearray(data.ljust(raw, b"\0") + SBAT.ljust(size, b"\0"))
++    struct.pack_into("<8sIIIIIIHHI", out, table + 40 * count, b".sbat", len(SBAT), virtual, size, raw,
++                     0, 0, 0, 0, 0x40000040)   # initialized, read-only data
++    struct.pack_into("<H", out, pe+6, count + 1)
++    struct.pack_into("<I", out, opt+56, up(virtual + len(SBAT), section_align))   # SizeOfImage
++    return bytes(out)
++
++
++def authenticode_sha256(data: bytes) -> str:
++    """PE Authenticode SHA-256 of an unsigned image: the hash shim looks up in MokList (enrolled by the installer)."""
++    def u16(offset): return struct.unpack_from("<H", data, offset)[0]
++    def u32(offset): return struct.unpack_from("<I", data, offset)[0]
++    pe = u32(60)
++    opt = pe + 24
++    if u32(opt+112+4*8+4):
++        raise ValueError("expected an unsigned image")
++    checksum, security = opt + 64, opt + 112 + 4 * 8
++    headers = u32(opt+60)
++    h = hashlib.sha256(data[:checksum] + data[checksum+4:security] + data[security+8:headers])
++    table = opt + u16(pe+20)
++    sections = sorted((u32(s+20), u32(s+16)) for s in (table + 40 * i for i in range(u16(pe+6))) if u32(s+16))
++    for pointer, size in sections:
++        h.update(data[pointer:pointer+size])
++    h.update(data[headers + sum(size for _, size in sections):])   # trailing data, counted as shim counts it
++    return h.hexdigest()
++
++
  def main():
      parser = argparse.ArgumentParser(description=__doc__)
 -    parser.add_argument("mode", choices=["probe", "unlock"])
@@ -11,7 +79,7 @@ index bc8bdd0..cf73c21 100644
      parser.add_argument("--zig", default="zig", help="path to Zig 0.15.2 executable")
      parser.add_argument("--run", type=Path, help="GPU-UNLOCK/RUNxx directory from the probe")
      parser.add_argument("--output", type=Path)
-@@ -134,15 +134,25 @@ def main():
+@@ -134,20 +183,32 @@ def main():
      (output / "EFI/BOOT").mkdir(parents=True)
      if profile:
          (output / "board_profile.h").write_text(profile_header(profile), encoding="ascii")
@@ -38,6 +106,23 @@ index bc8bdd0..cf73c21 100644
      includes = [output, UEFI, UEFI / "compat", UEFI / "edk2/MdePkg/Include",
                  UEFI / "edk2/MdePkg/Include/X64"]
      subprocess.run([args.zig, "cc", *flags, *(f"-I{p}" for p in includes),
+                     *(str(UEFI / (s + ".c")) for s in sources), "-o", str(image)], check=True)
++    image.write_bytes(add_sbat(image.read_bytes()))
+     report = inspect_pe(image.read_bytes())
++    report["authenticode_sha256"] = authenticode_sha256(image.read_bytes())
+     report.update(mode=args.mode, profile=profile, hardware_tested=False, uefi_vm_tested=False,
+                   probe_version=4 if args.mode == "probe" else None,
+                   builder_sha256=sha256(Path(__file__).read_bytes()),
+@@ -159,7 +220,8 @@ def main():
+     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
+     shutil.copyfile(ROOT / "windows/THIRD_PARTY_NOTICES.md", output / "THIRD_PARTY_NOTICES.md")
+     shutil.copytree(UEFI / "LICENSES", output / "LICENSES")
+-    print(f"Built {image}\nSHA256 {report['sha256']}\nHardware validation pending.")
++    print(f"Built {image}\nSHA256 {report['sha256']}\nAuthenticode SHA256 {report['authenticode_sha256']}\n"
++          "Hardware validation pending.")
+ 
+ 
+ if __name__ == "__main__":
 diff --git a/windows/uefi/app.c b/windows/uefi/app.c
 index f742379..a19cfb8 100644
 --- a/windows/uefi/app.c
@@ -568,10 +653,20 @@ index 0000000..5af5c2d
 +#define GU_ROM_SHA256 (GuProfile.rom_sha256)
 +#define GU_PROM_SHA256 (GuProfile.prom_sha256)
 diff --git a/windows/uefi/handoff.inc b/windows/uefi/handoff.inc
-index c2158d2..24d9263 100644
+index c2158d2..b0230fa 100644
 --- a/windows/uefi/handoff.inc
 +++ b/windows/uefi/handoff.inc
-@@ -30,7 +30,7 @@ static EFI_STATUS MakeWindowsPath(VOID) {
+@@ -2,7 +2,8 @@
+ /* Derived from the v0.3 handoff path exercised on this user's single AD103. */
+ #include <Protocol/LoadedImage.h>
+ #include <Protocol/SimpleFileSystem.h>
+-static EFI_GUID FsGuid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,LoadedGuid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
++static EFI_GUID FsGuid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,LoadedGuid=EFI_LOADED_IMAGE_PROTOCOL_GUID,
++  ShimLoadedGuid={0x6e6baeb8,0x7108,0x4179,{0x94,0x9d,0xa3,0x49,0x34,0x15,0xec,0x97}};   /* SHIM_LOADED_IMAGE_GUID, shim 16 */
+ static const CHAR16 WindowsPath[]=L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+ static EFI_HANDLE WindowsImage,WindowsVolume;
+ static EFI_DEVICE_PATH_PROTOCOL *WindowsDevicePath;
+@@ -30,7 +31,7 @@ static EFI_STATUS MakeWindowsPath(VOID) {
    WindowsDevicePath=(VOID*)b;return EFI_SUCCESS;
  }
  static EFI_STATUS PreloadWindows(VOID) {
@@ -580,7 +675,7 @@ index c2158d2..24d9263 100644
    EFI_STATUS s=Gu.bs->LocateHandleBuffer(ByProtocol,&FsGuid,NULL,&n,&h);
    if(EFI_ERROR(s))return s;
    if(!h||n>256){GuFree(h);return EFI_COMPROMISED_DATA;}
-@@ -38,19 +38,32 @@ static EFI_STATUS PreloadWindows(VOID) {
+@@ -38,27 +39,44 @@ static EFI_STATUS PreloadWindows(VOID) {
      EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs=NULL;EFI_FILE_PROTOCOL *root=NULL,*file=NULL;
      EFI_STATUS x=Gu.bs->HandleProtocol(h[i],&FsGuid,(VOID**)&fs);
      if(!EFI_ERROR(x)&&fs)x=fs->OpenVolume(fs,&root);
@@ -617,7 +712,21 @@ index c2158d2..24d9263 100644
    if(found!=1)return found?EFI_NO_MAPPING:EFI_NOT_FOUND;
    s=MakeWindowsPath();if(EFI_ERROR(s))return s;
    s=Gu.bs->LoadImage(FALSE,Gu.image,WindowsDevicePath,NULL,0,&WindowsImage);
-@@ -72,6 +85,53 @@ static EFI_STATUS VerifySelectors(const char *phase) {
+   GuLog("Windows LoadImage=%#llx\n",(unsigned long long)s);
+   if(EFI_ERROR(s))return s;
+-  EFI_LOADED_IMAGE_PROTOCOL *li=NULL;
++  EFI_LOADED_IMAGE_PROTOCOL *li=NULL;VOID *shim=NULL;
+   s=Gu.bs->HandleProtocol(WindowsImage,&LoadedGuid,(VOID**)&li);
+-  if(EFI_ERROR(s)||!li||li->DeviceHandle!=WindowsVolume||li->ImageCodeType!=EfiLoaderCode)return EFI_COMPROMISED_DATA;
++  /* With Secure Boot on, this program runs as the second stage of shim, and shim 16 hooks LoadImage: the image it loads carries
++     shim's loaded-image protocol and leaves ImageCodeType at 0. That protocol stands in for the EfiLoaderCode check. */
++  BOOLEAN by_shim=!EFI_ERROR(Gu.bs->HandleProtocol(WindowsImage,&ShimLoadedGuid,&shim));
++  GuLog("Windows image loaded_by_shim=%u\n",(unsigned)by_shim);
++  if(EFI_ERROR(s)||!li||li->DeviceHandle!=WindowsVolume||(li->ImageCodeType!=EfiLoaderCode&&!by_shim))return EFI_COMPROMISED_DATA;
+   return GuLogReady()?EFI_SUCCESS:EFI_DEVICE_ERROR;
+ }
+ static EFI_STATUS VerifySelectors(const char *phase) {
+@@ -72,6 +90,53 @@ static EFI_STATUS VerifySelectors(const char *phase) {
      ss0!=0xbadf5620 && ss1!=0xbadf5620 && readout!=0xffffffff &&
      (readout&0xffff0000U)!=0xbadf0000U?EFI_SUCCESS:EFI_DEVICE_ERROR;
  }
@@ -671,7 +780,7 @@ index c2158d2..24d9263 100644
  static EFI_STATUS RestoreDisplayForWindows(EFI_HANDLE Driver) {
    if(!WindowsImage || !Driver || !GuScreenDetached || !GuSafeToReturn() || !Gu.quiesced ||
       Gu.flrs!=1 || Gu.allocations || Gu.dma_count || !Gu.owned || Gu.fault)return EFI_NOT_READY;
-@@ -86,10 +146,13 @@ static EFI_STATUS RestoreDisplayForWindows(EFI_HANDLE Driver) {
+@@ -86,10 +151,13 @@ static EFI_STATUS RestoreDisplayForWindows(EFI_HANDLE Driver) {
    if(EFI_ERROR(s))return s;
    s=GuRefreshTargetPci();if(EFI_ERROR(s))return s;
    ExpectDetached=FALSE;
