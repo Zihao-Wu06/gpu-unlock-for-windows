@@ -1,3 +1,18 @@
+diff --git a/windows/THIRD_PARTY_NOTICES.md b/windows/THIRD_PARTY_NOTICES.md
+index da83d30..7fb35dd 100644
+--- a/windows/THIRD_PARTY_NOTICES.md
++++ b/windows/THIRD_PARTY_NOTICES.md
+@@ -17,6 +17,10 @@ than requiring another board's value of 7; pin the measured SS1 for unlock
+ preflight; log Secure Boot state and support firmware-authorized execution with
+ Secure Boot enabled without changing any firmware trust variables.
+ 
++Changes dated 2026-12-06 (GPU Unlock for Windows), multiple displays:
++`ownership.c` tolerates unlit display children of the target card (pull request
++#4) and `DisplayCheck()` in `app.c` ignores lit displays on other PCI adapters.
++
+ Probe version 3 adds bounded firmware-view backups, repeated PROM sampling,
+ selected register and boot-state snapshots, USB readback verification, and an
+ offline capture inspector. The register selection follows this repository's
 diff --git a/windows/build.py b/windows/build.py
 index bc8bdd0..cf73c21 100644
 --- a/windows/build.py
@@ -39,7 +54,7 @@ index bc8bdd0..cf73c21 100644
                  UEFI / "edk2/MdePkg/Include/X64"]
      subprocess.run([args.zig, "cc", *flags, *(f"-I{p}" for p in includes),
 diff --git a/windows/uefi/app.c b/windows/uefi/app.c
-index f742379..a19cfb8 100644
+index f742379..261a1ab 100644
 --- a/windows/uefi/app.c
 +++ b/windows/uefi/app.c
 @@ -10,6 +10,8 @@
@@ -51,7 +66,47 @@ index f742379..a19cfb8 100644
  #include "vendor/unlock_610.h"
  #include "vendor/gfw_eval.h"
  #include <Protocol/GraphicsOutput.h>
-@@ -197,7 +199,9 @@ static EFI_STATUS ColdCheck(VOID) {
+@@ -30,8 +32,11 @@ static VOID ConfigLog(const UINT32 *Config) {
+   for(UINTN i=0;i<64;i+=4)GuLog("config[%02x]=%08x %08x %08x %08x\n",
+     (unsigned)(i*4),Config[i],Config[i+1],Config[i+2],Config[i+3]);
+ }
++/* Exactly one lit GOP must sit on the target card. A lit GOP that resolves to a different PCI device (a monitor on the iGPU or
++   on another adapter) is not touched by the release and reconnect, so it is counted and logged but does not fail the check;
++   a lit GOP without a device path or a PCI parent still fails it, as before. */
+ static BOOLEAN DisplayCheck(VOID) {
+-  EFI_HANDLE *handles=NULL;UINTN count=0,physical=0,matched=0;
++  EFI_HANDLE *handles=NULL;UINTN count=0,physical=0,matched=0,other=0;
+   EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&GopGuid,NULL,&count,&handles);
+   if(status==EFI_NOT_FOUND && ExpectDetached)return GuLogReady();
+   if(EFI_ERROR(status) || count>128 || (count && !handles)){if(handles)GuFree(handles);return FALSE;}
+@@ -40,11 +45,12 @@ static BOOLEAN DisplayCheck(VOID) {
+     status=Gu.bs->HandleProtocol(handles[i],&GopGuid,(VOID **)&g);
+     if(EFI_ERROR(status) || !g || !g->Mode){status=EFI_COMPROMISED_DATA;break;}
+     if(!g->Mode->FrameBufferBase && !g->Mode->FrameBufferSize)continue;
+-    physical++;
+     status=Gu.bs->HandleProtocol(handles[i],&PathGuid,(VOID **)&path);
+-    if(EFI_ERROR(status) || !path){status=EFI_UNSUPPORTED;break;}
++    if(EFI_ERROR(status) || !path){physical++;status=EFI_UNSUPPORTED;break;}
+     EFI_HANDLE parent=NULL;status=Gu.bs->LocateDevicePath(&PciGuid,&path,&parent);
+-    if(EFI_ERROR(status) || parent!=Gu.handle){status=EFI_UNSUPPORTED;break;}
++    if(EFI_ERROR(status) || !parent){physical++;status=EFI_UNSUPPORTED;break;}
++    if(parent!=Gu.handle){other++;continue;}
++    physical++;
+     if(!g->Mode->Info || g->Mode->SizeOfInfo<sizeof(*g->Mode->Info) ||
+        !g->Mode->FrameBufferSize || !g->Mode->Info->VerticalResolution ||
+        !g->Mode->Info->HorizontalResolution || g->Mode->Info->PixelFormat>PixelBlueGreenRedReserved8BitPerColor ||
+@@ -55,8 +61,8 @@ static BOOLEAN DisplayCheck(VOID) {
+     matched++;
+   }
+   GuFree(handles);
+-  GuLog("GOP physical=%zu target=%zu expect_detached=%u status=%#llx\n",(size_t)physical,(size_t)matched,
+-    ExpectDetached,(unsigned long long)status);
++  GuLog("GOP physical=%zu target=%zu other_adapters=%zu expect_detached=%u status=%#llx\n",(size_t)physical,(size_t)matched,
++    (size_t)other,ExpectDetached,(unsigned long long)status);
+   return !EFI_ERROR(status) && physical==matched && matched==(ExpectDetached?0U:1U) && GuLogReady();
+ }
+ #include "handoff.inc"
+@@ -197,7 +203,9 @@ static EFI_STATUS ColdCheck(VOID) {
       value up: the transaction independently uses the actual FB size. */
    GuLog("VRAM register=%#x (%u MiB); must match board profile; layout uses actual register\n",vram,vram);
    if(Gu.fault || gpu_unlock_gfw_assess(&s) || hi>>4 || plm!=0xffffff8f ||
@@ -62,7 +117,7 @@ index f742379..a19cfb8 100644
    return Gu.fault?EFI_DEVICE_ERROR:EFI_SUCCESS;
  }
  static VOID LogHash(const char *Name,const VOID *Data,UINTN Bytes) {
-@@ -226,10 +230,225 @@ static EFI_STATUS PromCheck(VOID) {
+@@ -226,10 +234,225 @@ static EFI_STATUS PromCheck(VOID) {
    }
    GuFree(prom);return good?EFI_SUCCESS:Gu.fault?EFI_DEVICE_ERROR:EFI_CRC_ERROR;
  }
@@ -289,7 +344,7 @@ index f742379..a19cfb8 100644
    if(PendingOwner.agent)GuLogText("U will release the RTX firmware driver, restore verified access settings if needed, then attempt WPR_CFG -> FBPA -> WPR -> FEAT in ONE SEC2 launch, then SS0/SS1 if required gates pass; log mismatches and recover.\n");
    GuLogText("Press U once. One SEC2 fire containing four ordered PLM writes, then selectors/FLR/Windows on full success. The last frame may remain visible. Power OFF on STOP. Esc/30s cancels.\n");
    if(!GuLogReady())return EFI_DEVICE_ERROR;
-@@ -245,6 +464,11 @@ static EFI_STATUS Arm(VOID) {
+@@ -245,6 +468,11 @@ static EFI_STATUS Arm(VOID) {
  }
  static VOID PausePreflightFailure(VOID) {
    if(GuScreenDetached || Gu.started || !Table->ConIn || !Table->ConIn->ReadKeyStroke)return;
@@ -301,7 +356,7 @@ index f742379..a19cfb8 100644
    if(Table->ConIn->Reset)Table->ConIn->Reset(Table->ConIn,FALSE);
    GuConsole("Preflight stopped before unlock. See the FINAL stage above and REPORT.TXT.\n");
    GuConsole("Press Enter or Esc to return to firmware; automatic return in 60 seconds. U cannot start an attempt here.\n");
-@@ -293,6 +517,39 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
+@@ -293,6 +521,39 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
      (unsigned)secure,(unsigned long long)status);
    status=Step(status);if(EFI_ERROR(status))goto finish;
    Stage="watchdog";status=Step(Gu.bs->SetWatchdogTimer(0,0,0,NULL));if(EFI_ERROR(status))goto finish;
@@ -341,7 +396,7 @@ index f742379..a19cfb8 100644
    Stage="target";status=Step(FindTarget());if(EFI_ERROR(status))goto finish;
    Stage="display";Gu.display_ok=DisplayCheck();status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
    Stage="ownership";status=GuClaimController();
-@@ -311,6 +568,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
+@@ -311,6 +572,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
    Stage="arming";status=Step(Arm());if(EFI_ERROR(status))goto finish;
    Stage="armed-config";status=Step(ConfigCheck(FALSE));if(EFI_ERROR(status))goto finish;
    Stage="armed-display";Gu.display_ok=DisplayCheck();status=Step(Gu.display_ok?EFI_SUCCESS:EFI_UNSUPPORTED);if(EFI_ERROR(status))goto finish;
@@ -687,3 +742,65 @@ index c2158d2..24d9263 100644
    for(UINT32 offset=0x10;offset<=0x24;offset+=4) {
      s=GuConfigRead(EfiPciIoWidthUint32,offset,&value);
      if(EFI_ERROR(s)||value!=InitialConfig[offset/4])return EFI_DEVICE_ERROR;
+diff --git a/windows/uefi/ownership.c b/windows/uefi/ownership.c
+index 4a6d8ef..d17f6c9 100644
+--- a/windows/uefi/ownership.c
++++ b/windows/uefi/ownership.c
+@@ -100,6 +100,44 @@ static EFI_STATUS DisplayChild(const OWNER_RECORD *Record,GU_RELEASE_OWNER *Owne
+   GuSha256(path,bytes,child->path_sha256);
+   return EFI_SUCCESS;
+ }
++/* A display output of the target driver that carries no live display state
++ * (a port the firmware enumerated but never lit: no GOP, no mode, or no
++ * framebuffer behind it) has nothing to preserve and is no obstacle to
++ * release. Permit it only when it proves the same identity and PCI ancestry
++ * DisplayChild demands of a live GOP child; a child with a live framebuffer
++ * that failed DisplayChild's stricter checks is still refused. Tolerated
++ * children are not recorded, so owner comparisons stay exact. */
++static EFI_STATUS DisplayChildNoGop(const OWNER_RECORD *Record,GU_RELEASE_OWNER *Owner) {
++  const EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *e=&Record->entry;
++  if(e->Attributes!=EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER || e->AgentHandle!=Owner->agent ||
++     e->OpenCount!=1 || !e->ControllerHandle || e->ControllerHandle==Gu.handle ||
++     e->ControllerHandle==Gu.image ||
++     (memcmp(&Record->protocol,&PciGuid,sizeof(PciGuid)) &&
++      memcmp(&Record->protocol,&PathGuid,sizeof(PathGuid))))return EFI_ACCESS_DENIED;
++  EFI_GRAPHICS_OUTPUT_PROTOCOL *gop=NULL;
++  EFI_STATUS status=Gu.bs->HandleProtocol(e->ControllerHandle,&GopGuid,(VOID **)&gop);
++  if(!EFI_ERROR(status) && gop && gop->Mode && gop->Mode->FrameBufferBase && gop->Mode->FrameBufferSize)
++    return EFI_UNSUPPORTED;
++  EFI_DEVICE_PATH_PROTOCOL *path=NULL;
++  status=Gu.bs->HandleProtocol(e->ControllerHandle,&PathGuid,(VOID **)&path);
++  if(EFI_ERROR(status) || !path || !Gu.bs->LocateDevicePath)return EFI_UNSUPPORTED;
++  UINTN bytes=0;BOOLEAN end=FALSE;
++  for(UINTN i=0;i<128 && bytes<=4092;i++) {
++    EFI_DEVICE_PATH_PROTOCOL *node=(VOID *)((UINT8 *)path+bytes);
++    UINTN length=node->Length[0]+((UINTN)node->Length[1]<<8);
++    if(length<4 || length>4096-bytes)return EFI_COMPROMISED_DATA;
++    bytes+=length;
++    if(node->Type==END_DEVICE_PATH_TYPE) {
++      if(node->SubType!=END_ENTIRE_DEVICE_PATH_SUBTYPE || length!=4)return EFI_UNSUPPORTED;
++      end=TRUE;break;
++    }
++  }
++  if(!end)return EFI_COMPROMISED_DATA;
++  EFI_DEVICE_PATH_PROTOCOL *remaining=path;EFI_HANDLE parent=NULL;
++  status=Gu.bs->LocateDevicePath(&PciGuid,&remaining,&parent);
++  if(EFI_ERROR(status) || parent!=Gu.handle)return EFI_ACCESS_DENIED;
++  return EFI_SUCCESS;
++}
+ EFI_STATUS GuFindReleaseOwner(EFI_SYSTEM_TABLE *Table,GU_RELEASE_OWNER *Owner,BOOLEAN Log) {
+   OWNER_RECORD records[MAX_RECORDS];UINTN count=0,drivers=0;memset(Owner,0,sizeof(*Owner));
+   if(!Gu.bs->DisconnectController || Gu.owned)return EFI_UNSUPPORTED;
+@@ -123,6 +161,12 @@ EFI_STATUS GuFindReleaseOwner(EFI_SYSTEM_TABLE *Table,GU_RELEASE_OWNER *Owner,BO
+       if(Log)GuLog("display child: record=%u handle=%#llx agent=%#llx status=%#llx\n",
+         (unsigned)i,(unsigned long long)(UINTN)e->ControllerHandle,
+         (unsigned long long)(UINTN)e->AgentHandle,(unsigned long long)status);
++      if(status==EFI_UNSUPPORTED) {
++        EFI_STATUS empty=DisplayChildNoGop(&records[i],Owner);
++        if(Log)GuLog("display child no-gop check: record=%u handle=%#llx status=%#llx\n",
++          (unsigned)i,(unsigned long long)(UINTN)e->ControllerHandle,(unsigned long long)empty);
++        if(!EFI_ERROR(empty))status=EFI_SUCCESS;
++      }
+       if(EFI_ERROR(status))return status;
+       continue;
+     }

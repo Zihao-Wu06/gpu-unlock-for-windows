@@ -40,7 +40,7 @@ The RTX 4070 Ti SUPER exists with two different chips: the common AD103 version 
 
 The RTX 4080 (16 GB, `10DE:2704`) is **verified by a user report** ([#8](../../issues/8)), not by this project's own tests: on one PC (Ryzen 7 7800X3D, Windows 11, driver 617.42) the trial unlocked, automatic unlock then worked at every start over several cold boots, and the user measured FP16 matrix math with FP32 accumulate going from 92.7 to 178.1 TFLOPS. It still follows the careful path below, because one report from one PC is not a test of every board. On a second 4080 (ASUS ROG STRIX Z790-E, [#9](../../issues/9)) the previous build unlocked the card but stopped at the display handoff, and the screen stayed black until the PC was powered off; setting a display mode on the reconnected output, as the reporter did, fixed it three times out of three. The current build contains the same idea, written here and not yet tested on that board.
 
-The RTX 4080 SUPER (16 GB, `10DE:2702`, stock memory) has **one user report** ([#28](../../issues/28)), also not this project's own test: on a Gainward card (MSI MAG B650 TOMAHAWK WIFI, Ryzen 7 7800X3D, Windows 11, driver 621.01) the trial unlocked with a single display, automatic unlock then worked at every start, and BF16 matrix math with FP32 accumulate went from 92.2 to 161.3 TFLOPS at the same clocks. With three displays on the card the trial stopped cleanly at `ownership` until the reporter built pull request [#4](../../pull/4), which is not part of this build. Like the 4080, it still follows the careful path below.
+The RTX 4080 SUPER (16 GB, `10DE:2702`, stock memory) has **one user report** ([#28](../../issues/28)), also not this project's own test: on a Gainward card (MSI MAG B650 TOMAHAWK WIFI, Ryzen 7 7800X3D, Windows 11, driver 621.01) the trial unlocked with a single display, automatic unlock then worked at every start, and BF16 matrix math with FP32 accumulate went from 92.2 to 161.3 TFLOPS at the same clocks. With three displays on the card the trial stopped cleanly at `ownership` until the reporter built pull request [#4](../../pull/4), which this build now includes. Like the 4080, it still follows the careful path below.
 
 On every card other than the RTX 4090 the program is more careful (all of it can be undone from the window):
 
@@ -48,7 +48,7 @@ On every card other than the RTX 4090 the program is more careful (all of it can
 2. **One trial.** You click **Try unlock once**. The next start tries a single unlock. The permission is used up *before* the attempt, so if the screen stays black, nothing repeats.
 3. **Automatic only after it worked.** **Turn on auto-unlock** only appears after a trial was verified on your PC. Until then the switch only keeps the boot program on (it reads the card and waits); you can switch it off at any time, which also cancels a pending trial.
 
-Not supported: RTX 4090 D, 48 GB modded cards, laptop GPUs, RTX 4060 series, 30- and 50-series, more than one supported card in a PC. The installer refuses these cards, and it warns when another display adapter is present (the boot program itself refuses to run unless the screen is on the supported card).
+Not supported: RTX 4090 D, 48 GB modded cards, laptop GPUs, RTX 4060 series, 30- and 50-series, more than one supported card in a PC. The installer refuses these cards, and it warns when another display adapter is present (the boot program itself refuses to run unless a screen is on the supported card).
 
 If you try another card, please [open an issue](../../issues/new/choose) with the result, successful or not.
 
@@ -63,7 +63,7 @@ The installer's **Check system** button checks each of these and refuses to inst
 | Boot | UEFI (not Legacy/CSM) |
 | Secure Boot | **Off** (the boot program is unsigned) |
 | BitLocker / Device Encryption | **Off** (changing the boot path would trigger recovery) |
-| Display | Connected to the supported card only |
+| Display | At least one monitor on the supported card. More monitors on that card, or on the iGPU or another adapter, are fine |
 | Space | An NTFS volume on a GPT disk that can shrink by 304 MiB, or a FAT32 USB drive with 150 MB free; about 400 MB for the downloads (the check wants at least 1 GB free on the drive that holds the cache) |
 
 **Not supported:** 48 GB modded cards, RTX 4090 D, laptop GPUs, multi-GPU, Secure Boot on.

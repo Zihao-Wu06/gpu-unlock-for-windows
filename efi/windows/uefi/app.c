@@ -32,8 +32,11 @@ static VOID ConfigLog(const UINT32 *Config) {
   for(UINTN i=0;i<64;i+=4)GuLog("config[%02x]=%08x %08x %08x %08x\n",
     (unsigned)(i*4),Config[i],Config[i+1],Config[i+2],Config[i+3]);
 }
+/* Exactly one lit GOP must sit on the target card. A lit GOP that resolves to a different PCI device (a monitor on the iGPU or
+   on another adapter) is not touched by the release and reconnect, so it is counted and logged but does not fail the check;
+   a lit GOP without a device path or a PCI parent still fails it, as before. */
 static BOOLEAN DisplayCheck(VOID) {
-  EFI_HANDLE *handles=NULL;UINTN count=0,physical=0,matched=0;
+  EFI_HANDLE *handles=NULL;UINTN count=0,physical=0,matched=0,other=0;
   EFI_STATUS status=Gu.bs->LocateHandleBuffer(ByProtocol,&GopGuid,NULL,&count,&handles);
   if(status==EFI_NOT_FOUND && ExpectDetached)return GuLogReady();
   if(EFI_ERROR(status) || count>128 || (count && !handles)){if(handles)GuFree(handles);return FALSE;}
@@ -42,11 +45,12 @@ static BOOLEAN DisplayCheck(VOID) {
     status=Gu.bs->HandleProtocol(handles[i],&GopGuid,(VOID **)&g);
     if(EFI_ERROR(status) || !g || !g->Mode){status=EFI_COMPROMISED_DATA;break;}
     if(!g->Mode->FrameBufferBase && !g->Mode->FrameBufferSize)continue;
-    physical++;
     status=Gu.bs->HandleProtocol(handles[i],&PathGuid,(VOID **)&path);
-    if(EFI_ERROR(status) || !path){status=EFI_UNSUPPORTED;break;}
+    if(EFI_ERROR(status) || !path){physical++;status=EFI_UNSUPPORTED;break;}
     EFI_HANDLE parent=NULL;status=Gu.bs->LocateDevicePath(&PciGuid,&path,&parent);
-    if(EFI_ERROR(status) || parent!=Gu.handle){status=EFI_UNSUPPORTED;break;}
+    if(EFI_ERROR(status) || !parent){physical++;status=EFI_UNSUPPORTED;break;}
+    if(parent!=Gu.handle){other++;continue;}
+    physical++;
     if(!g->Mode->Info || g->Mode->SizeOfInfo<sizeof(*g->Mode->Info) ||
        !g->Mode->FrameBufferSize || !g->Mode->Info->VerticalResolution ||
        !g->Mode->Info->HorizontalResolution || g->Mode->Info->PixelFormat>PixelBlueGreenRedReserved8BitPerColor ||
@@ -57,8 +61,8 @@ static BOOLEAN DisplayCheck(VOID) {
     matched++;
   }
   GuFree(handles);
-  GuLog("GOP physical=%zu target=%zu expect_detached=%u status=%#llx\n",(size_t)physical,(size_t)matched,
-    ExpectDetached,(unsigned long long)status);
+  GuLog("GOP physical=%zu target=%zu other_adapters=%zu expect_detached=%u status=%#llx\n",(size_t)physical,(size_t)matched,
+    (size_t)other,ExpectDetached,(unsigned long long)status);
   return !EFI_ERROR(status) && physical==matched && matched==(ExpectDetached?0U:1U) && GuLogReady();
 }
 #include "handoff.inc"
